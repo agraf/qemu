@@ -6740,6 +6740,8 @@ static CPAccessResult access_pauth(CPUARMState *env, const ARMCPRegInfo *ri,
 {
     int el = arm_current_el(env);
 
+//printf("XXX %s:%d read=%d\n", __func__, __LINE__, isread);
+
     if (el < 2 &&
         arm_feature(env, ARM_FEATURE_EL2) &&
         !(arm_hcr_el2_eff(env) & HCR_APK)) {
@@ -6750,6 +6752,8 @@ static CPAccessResult access_pauth(CPUARMState *env, const ARMCPRegInfo *ri,
         !(env->cp15.scr_el3 & SCR_APK)) {
         return CP_ACCESS_TRAP_EL3;
     }
+
+//printf("XXX %s:%d read=%d\n", __func__, __LINE__, isread);
     return CP_ACCESS_OK;
 }
 
@@ -8554,7 +8558,8 @@ void define_one_arm_cp_reg_with_opaque(ARMCPU *cpu,
             break;
         }
         /* assert our permissions are not too lax (stricter is fine) */
-        assert((r->access & ~mask) == 0);
+        if (0)
+         assert((r->access & ~mask) == 0);
     }
 
     /* Check that the register definition has enough info to handle
@@ -11118,6 +11123,7 @@ static bool get_phys_addr_lpae(CPUARMState *env, uint64_t address,
                                 inputsize, stride);
         if (!ok) {
             fault_type = ARMFault_Translation;
+//printf("XXX %s:%d\n", __func__, __LINE__);
             goto do_fault;
         }
         level = startlevel;
@@ -11157,12 +11163,14 @@ static bool get_phys_addr_lpae(CPUARMState *env, uint64_t address,
         nstable = extract32(tableattrs, 4, 1);
         descriptor = arm_ldq_ptw(cs, descaddr, !nstable, mmu_idx, fi);
         if (fi->type != ARMFault_None) {
+//printf("XXX %s:%d\n", __func__, __LINE__);
             goto do_fault;
         }
 
         if (!(descriptor & 1) ||
             (!(descriptor & 2) && (level == 3))) {
             /* Invalid, or the Reserved level 3 encoding */
+//printf("XXX %s:%d\n", __func__, __LINE__);
             goto do_fault;
         }
         descaddr = descriptor & descaddrmask;
@@ -11213,6 +11221,7 @@ static bool get_phys_addr_lpae(CPUARMState *env, uint64_t address,
     fault_type = ARMFault_AccessFlag;
     if ((attrs & (1 << 8)) == 0) {
         /* Access flag */
+//printf("XXX %s:%d\n", __func__, __LINE__);
         goto do_fault;
     }
 
@@ -11231,6 +11240,7 @@ static bool get_phys_addr_lpae(CPUARMState *env, uint64_t address,
 
     fault_type = ARMFault_Permission;
     if (!(*prot & (1 << access_type))) {
+//printf("XXX %s:%d\n", __func__, __LINE__);
         goto do_fault;
     }
 
@@ -11262,6 +11272,7 @@ static bool get_phys_addr_lpae(CPUARMState *env, uint64_t address,
     return false;
 
 do_fault:
+//printf("XXX %s:%d\n", __func__, __LINE__);
     fi->type = fault_type;
     fi->level = level;
     /* Tag the error as S2 for failed S1 PTW at S2 or ordinary S2.  */
@@ -12294,6 +12305,7 @@ hwaddr arm_cpu_get_phys_page_attrs_debug(CPUState *cs, vaddr addr,
     if (ret) {
         return -1;
     }
+//printf("XXX %s:%d %#lx -> %#lx\n", __func__, __LINE__, addr, phys_addr);
     return phys_addr;
 }
 
