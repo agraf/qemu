@@ -237,6 +237,27 @@ struct XnuMachineState {
     uint64_t hid14;
     uint64_t hid16;
     uint64_t cyc_ovrd;
+    uint64_t maybe_cpuidx;
+    uint64_t pmc0;
+    uint64_t pmc1;
+    uint64_t pmc2;
+    uint64_t pmc3;
+    uint64_t pmc4;
+    uint64_t pmc5;
+    uint64_t pmc6;
+    uint64_t pmc7;
+    uint64_t pmcr0;
+    uint64_t pmcr1;
+    uint64_t pmcr2;
+    uint64_t pmcr3;
+    uint64_t pmcr4;
+    uint64_t cyc_cfg;
+    uint64_t unknown7; // something about JIT / VMSA
+    uint64_t vmsa_lockdown_el1;
+    uint64_t unknown_ppl1;
+    uint64_t unknown_ppl2;
+    uint64_t tlbi_rvae1is; // really is a sys, not a sysreg
+    uint64_t unknown_pan1;
 };
 
 #define VIRT_ECAM_ID(high) (high ? VIRT_HIGH_PCIE_ECAM : VIRT_PCIE_ECAM)
@@ -436,6 +457,27 @@ XNU_CPREG_FUNCS(hid13)
 XNU_CPREG_FUNCS(hid14)
 XNU_CPREG_FUNCS(hid16)
 XNU_CPREG_FUNCS(cyc_ovrd)
+XNU_CPREG_FUNCS(maybe_cpuidx)
+XNU_CPREG_FUNCS(pmc0)
+XNU_CPREG_FUNCS(pmc1)
+XNU_CPREG_FUNCS(pmc2)
+XNU_CPREG_FUNCS(pmc3)
+XNU_CPREG_FUNCS(pmc4)
+XNU_CPREG_FUNCS(pmc5)
+XNU_CPREG_FUNCS(pmc6)
+XNU_CPREG_FUNCS(pmc7)
+XNU_CPREG_FUNCS(pmcr0)
+XNU_CPREG_FUNCS(pmcr1)
+XNU_CPREG_FUNCS(pmcr2)
+XNU_CPREG_FUNCS(pmcr3)
+XNU_CPREG_FUNCS(pmcr4)
+XNU_CPREG_FUNCS(cyc_cfg)
+XNU_CPREG_FUNCS(unknown7)
+XNU_CPREG_FUNCS(vmsa_lockdown_el1)
+XNU_CPREG_FUNCS(unknown_ppl1)
+XNU_CPREG_FUNCS(unknown_ppl2)
+XNU_CPREG_FUNCS(tlbi_rvae1is)
+XNU_CPREG_FUNCS(unknown_pan1)
 
 static const ARMCPRegInfo reginfo[] = {
     XNU_CPREG_DEF(unknown1, 3, 6, 15, 1, 0, PL1_RW),
@@ -472,17 +514,109 @@ static const ARMCPRegInfo reginfo[] = {
     XNU_CPREG_DEF(hid14, 3, 0, 15, 15, 0, PL1_RW),
     XNU_CPREG_DEF(hid16, 3, 0, 15, 15, 2, PL1_RW),
     XNU_CPREG_DEF(cyc_ovrd, 3, 5, 15, 5, 0, PL1_RW),
+    XNU_CPREG_DEF(maybe_cpuidx, 3, 4, 15, 10, 6, PL1_RW),
+    XNU_CPREG_DEF(pmc0, 3, 2, 15, 0, 0, PL1_RW), // cycle counter
+    XNU_CPREG_DEF(pmc1, 3, 2, 15, 1, 0, PL1_RW), // insn counter
+    XNU_CPREG_DEF(pmc2, 3, 2, 15, 2, 0, PL1_RW),
+    XNU_CPREG_DEF(pmc3, 3, 2, 15, 3, 0, PL1_RW),
+    XNU_CPREG_DEF(pmc4, 3, 2, 15, 4, 0, PL1_RW),
+    XNU_CPREG_DEF(pmc5, 3, 2, 15, 5, 0, PL1_RW),
+    XNU_CPREG_DEF(pmc6, 3, 2, 15, 6, 0, PL1_RW),
+    XNU_CPREG_DEF(pmc7, 3, 2, 15, 7, 0, PL1_RW),
+    XNU_CPREG_DEF(pmcr0, 3, 1, 15, 0, 0, PL1_RW),
+    XNU_CPREG_DEF(pmcr1, 3, 1, 15, 1, 0, PL1_RW),
+    XNU_CPREG_DEF(pmcr2, 3, 1, 15, 2, 0, PL1_RW),
+    XNU_CPREG_DEF(pmcr3, 3, 1, 15, 3, 0, PL1_RW),
+    XNU_CPREG_DEF(pmcr4, 3, 1, 15, 4, 0, PL1_RW),
+    XNU_CPREG_DEF(cyc_cfg, 3, 5, 15, 4, 0, PL1_RW),
+    XNU_CPREG_DEF(unknown7, 3, 6, 15, 1, 5, PL1_RW),
+    XNU_CPREG_DEF(vmsa_lockdown_el1, 3, 4, 15, 1, 2, PL1_RW),
+    XNU_CPREG_DEF(unknown_ppl1, 3, 6, 15, 8, 0, PL1_RW),
+    XNU_CPREG_DEF(unknown_ppl2, 3, 6, 15, 10, 1, PL1_RW),
+    XNU_CPREG_DEF(tlbi_rvae1is, 1, 0, 8, 2, 1, PL1_RW),
+    XNU_CPREG_DEF(unknown_pan1, 3, 4, 15, 1, 3, PL1_RW),
     REGINFO_SENTINEL,
 };
 
 static void create_kaslr_seed(XnuMachineState *vms, const char *node)
 {
+    char random_seed[64] = { 1, };
     uint64_t seed;
 
     if (qemu_guest_getrandom(&seed, sizeof(seed), NULL)) {
         return;
     }
     qemu_fdt_setprop_u64(vms->fdt, node, "kaslr-seed", seed);
+    qemu_fdt_setprop(vms->fdt, node, "random-seed", random_seed, sizeof(random_seed));
+}
+
+static void create_xnu_reg_values(XnuMachineState *vms, const char *node,
+                                  const char *prop, uint32_t offset,
+                                  uint32_t mask, uint32_t value)
+{
+    void *fdt = vms->fdt;
+    char buf[1024];
+
+    qemu_fdt_setprop_cell(fdt, node, prop, 0);
+
+    sprintf(buf, "%s-reg-offset", prop);
+    qemu_fdt_setprop_cell(fdt, node, buf, offset);
+    
+    sprintf(buf, "%s-reg-mask", prop);
+    qemu_fdt_setprop_cell(fdt, node, buf, mask);
+
+    sprintf(buf, "%s-reg-value", prop);
+    qemu_fdt_setprop_cell(fdt, node, buf, value);
+}
+
+static void create_xnu_amcc_ctrr_a(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/chosen/lock-regs/amcc/amcc-ctrr-a";
+
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop_cell(fdt, node, "page-size-shift", 12);
+    create_xnu_reg_values(vms, node, "lower-limit", 0, 0, 0);
+    create_xnu_reg_values(vms, node, "upper-limit", 0, 0, 0);
+    create_xnu_reg_values(vms, node, "lock", 0, 0, 0);
+    create_xnu_reg_values(vms, node, "enable", 0, 0, 0);
+    create_xnu_reg_values(vms, node, "write-disable", 0, 0, 0);
+}
+
+static void create_xnu_amcc(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/chosen/lock-regs/amcc";
+
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop_cell(fdt, node, "aperture-count", 0);
+    qemu_fdt_setprop_cell(fdt, node, "aperture-size", 0);
+    qemu_fdt_setprop_cell(fdt, node, "plane-count", 0);
+
+    create_xnu_reg_values(vms, node, "cache-status", 0, 0, 0);
+    qemu_fdt_setprop(fdt, node, "aperture-phys-addr", NULL, 0);
+    create_xnu_amcc_ctrr_a(vms);
+}
+
+static void create_xnu_lock_regs(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/chosen/lock-regs";
+
+    qemu_fdt_add_subnode(fdt, node);
+//    qemu_fdt_setprop_cell(fdt, node, "plane-count", 0);
+
+    create_xnu_amcc(vms);
+}
+
+static void create_xnu_chosen(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/chosen";
+
+    qemu_fdt_setprop_u64(fdt, node, "dram-base", vms->memmap[VIRT_MEM].base);
+    qemu_fdt_setprop_u64(fdt, node, "dram-size", vms->memmap[VIRT_MEM].size);
+    create_xnu_lock_regs(vms);
 }
 
 static void create_fdt(XnuMachineState *vms)
@@ -506,6 +640,7 @@ static void create_fdt(XnuMachineState *vms)
     /* /chosen must exist for load_dtb to fill in necessary properties later */
     qemu_fdt_add_subnode(fdt, "/chosen");
     create_kaslr_seed(vms, "/chosen");
+    create_xnu_chosen(vms);
 
     if (vms->secure) {
         qemu_fdt_add_subnode(fdt, "/secure-chosen");
@@ -1027,19 +1162,33 @@ static void create_uart(const XnuMachineState *vms, int uart,
 
 printf("Spawning uart\n");
 
+    qdev_prop_set_uint8(dev, "regshift", 2);
+
     qdev_prop_set_chr(dev, "chardev", chr);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(mem, base,
                                 sysbus_mmio_get_region(s, 0));
     sysbus_connect_irq(s, 0, qdev_get_gpio_in(vms->gic, irq));
 
-    nodename = g_strdup_printf("/uart@%" PRIx64, base);
+    /* XNU doesn't parse ranges correctly I think, map the region twice */
+    MemoryRegion *serial_alias = g_new0(MemoryRegion, 1);
+    memory_region_init_alias(serial_alias, OBJECT(dev), "serial-alias",
+                             sysbus_mmio_get_region(s, 0), 0, 0x20);
+    memory_region_add_subregion(get_system_memory(), base - 0x8000000, serial_alias);
+
+    /* Also map TX again at 0x20 ... */
+    MemoryRegion *tx_alias = g_new0(MemoryRegion, 1);
+    memory_region_init_alias(tx_alias, OBJECT(dev), "serial-alias",
+                             sysbus_mmio_get_region(s, 0), 0, 0x20);
+    memory_region_add_subregion(get_system_memory(), base - 0x8000000 + 0x20, tx_alias);
+
+    nodename = g_strdup_printf("/arm-io/uart@%" PRIx64, base);
     qemu_fdt_add_subnode(vms->fdt, nodename);
     /* Note that we can't use setprop_string because of the embedded NUL */
     qemu_fdt_setprop(vms->fdt, nodename, "compatible",
                          compat, sizeof(compat));
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                     2, base, 2, size);
+                                     2, base - 0x8000000, 2, size);
     qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
                                GIC_FDT_IRQ_TYPE_SPI, irq,
                                GIC_FDT_IRQ_FLAGS_LEVEL_HI);
@@ -1047,6 +1196,9 @@ printf("Spawning uart\n");
                                vms->clock_phandle, vms->clock_phandle);
     qemu_fdt_setprop(vms->fdt, nodename, "clock-names",
                          clocknames, sizeof(clocknames));
+    qemu_fdt_setprop(vms->fdt, nodename, "boot-console", NULL, 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "reg-shift", 2);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "reg-io-width", 4);
 
     if (uart == VIRT_UART) {
         qemu_fdt_setprop_string(vms->fdt, "/chosen", "stdout-path", nodename);
@@ -1065,7 +1217,7 @@ printf("Spawning uart\n");
 static void create_arm_io(const XnuMachineState *vms)
 {
     char *nodename;
-    const char compat[] = "arm-io,t8103";
+    const char compat[] = "arm-io,t8103\0simple-bus";
 
     nodename = g_strdup_printf("/arm-io");
     qemu_fdt_add_subnode(vms->fdt, nodename);
@@ -1075,7 +1227,9 @@ static void create_arm_io(const XnuMachineState *vms)
     qemu_fdt_setprop_cell(vms->fdt, nodename, "chip-revision", 0x11);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "fuse-revision", 0x0b);
 
-    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ranges", 2, 1, 2, 1);
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ranges", 2, 0x8000000, 2, 0x8000000, 2, 0x10000000 - 0x8000000);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 0x2);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 0x2);
 
     g_free(nodename);
 }
@@ -2262,6 +2416,7 @@ static void machvirt_init(MachineState *machine)
 
     fdt_add_pmu_nodes(vms);
 
+    create_arm_io(vms);
     create_uart(vms, VIRT_UART, sysmem, serial_hd(0));
 
     if (vms->secure) {
@@ -2277,7 +2432,6 @@ static void machvirt_init(MachineState *machine)
     vms->highmem_ecam &= vms->highmem && (!firmware_loaded || aarch64);
 
     create_rtc(vms);
-    create_arm_io(vms);
 
     create_pcie(vms);
 
@@ -2323,9 +2477,9 @@ static void machvirt_init(MachineState *machine)
     vms->bootinfo.firmware_loaded = firmware_loaded;
     arm_load_kernel(ARM_CPU(first_cpu), machine, &vms->bootinfo);
 
-    /* Load -kernel argument to 128MB */
-printf("Loading '%s' to %lx\n", vms->parent.kernel_filename, GiB + (128 * MiB));
-    assert(load_image_targphys(vms->parent.kernel_filename, GiB + (128 * MiB), 128 * MiB) > 0);
+    /* Load -kernel argument to 16MB */
+printf("Loading '%s' to %lx\n", vms->parent.kernel_filename, GiB + (16 * MiB));
+    assert(load_image_targphys(vms->parent.kernel_filename, GiB + (16 * MiB), 128 * MiB) > 0);
 
     vms->machine_done.notify = xnu_machine_done;
     qemu_add_machine_init_done_notifier(&vms->machine_done);
