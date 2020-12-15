@@ -518,7 +518,7 @@ static uint64_t serial_ioport_read(void *opaque, hwaddr addr, unsigned size)
         ret = s->lcr;
         break;
     case 4:
-        ret = s->mcr;
+        ret = s->mcr | UART_MCR_OUT1;
         break;
     case 5:
         ret = s->lsr;
