@@ -74,6 +74,41 @@
 #define SYSREG_ICC_SGI1R_EL1     SYSREG(3, 0, 5, 12, 11)
 #define SYSREG_ICC_SRE_EL1       SYSREG(3, 0, 5, 12, 12)
 
+#define SYSREG_UNKNOWN1      SYSREG(3, 6, 0, 15, 1)
+#define SYSREG_UNKNOWN2      SYSREG(3, 6, 6, 15, 1)
+#define SYSREG_UNKNOWN3      SYSREG(3, 0, 2, 15, 1)
+#define SYSREG_UNKNOWN4      SYSREG(3, 0, 1, 15, 9)
+#define SYSREG_UNKNOWN5      SYSREG(3, 4, 0, 15, 5)
+#define SYSREG_UNKNOWN6      SYSREG(3, 4, 4, 15, 1)
+#define SYSREG_APSTS_EL1     SYSREG(3, 6, 4, 15, 12)
+#define SYSREG_APCTL_EL1     SYSREG(3, 4, 4, 15, 0)
+#define SYSREG_KERNELKEYLO_EL1      SYSREG(3, 4, 0, 15, 1)
+#define SYSREG_KERNELKEYHI_EL1      SYSREG(3, 4, 1, 15, 1)
+#define SYSREG_HID0          SYSREG(3, 0, 0, 15, 0)
+#define SYSREG_EHID0         SYSREG(3, 0, 1, 15, 0)
+#define SYSREG_HID1          SYSREG(3, 0, 0, 15, 1)
+#define SYSREG_EHID1         SYSREG(3, 0, 1, 15, 1)
+#define SYSREG_HID2          SYSREG(3, 0, 0, 15, 2)
+#define SYSREG_EHID2         SYSREG(3, 0, 1, 15, 2)
+#define SYSREG_HID3          SYSREG(3, 0, 0, 15, 3)
+#define SYSREG_EHID3         SYSREG(3, 0, 1, 15, 3)
+#define SYSREG_HID4          SYSREG(3, 0, 0, 15, 4)
+#define SYSREG_EHID4         SYSREG(3, 0, 1, 15, 4)
+#define SYSREG_HID5          SYSREG(3, 0, 0, 15, 5)
+#define SYSREG_EHID5         SYSREG(3, 0, 1, 15, 5)
+#define SYSREG_HID6          SYSREG(3, 0, 0, 15, 6)
+#define SYSREG_HID7          SYSREG(3, 0, 0, 15, 7)
+#define SYSREG_HID8          SYSREG(3, 0, 0, 15, 8)
+#define SYSREG_HID9          SYSREG(3, 0, 0, 15, 9)
+#define SYSREG_HID10         SYSREG(3, 0, 0, 15, 10)
+#define SYSREG_EHID10        SYSREG(3, 0, 1, 15, 10)
+#define SYSREG_HID11         SYSREG(3, 0, 0, 15, 11)
+#define SYSREG_EHID11        SYSREG(3, 0, 1, 15, 11)
+#define SYSREG_HID13         SYSREG(3, 0, 0, 15, 14)
+#define SYSREG_HID14         SYSREG(3, 0, 0, 15, 15)
+#define SYSREG_HID16         SYSREG(3, 0, 2, 15, 15)
+#define SYSREG_CYC_OVRD      SYSREG(3, 5, 0, 15, 5)
+
 #define WFX_IS_WFE (1 << 0)
 
 struct hvf_reg_match {
@@ -264,6 +299,13 @@ static const struct hvf_sreg_match hvf_sreg_match[] = {
     { HV_SYS_REG_SP_EL1, HVF_SYSREG(4, 1, 3, 4, 0) },
 };
 
+static struct hack_regs {
+    uint64_t apctl;
+    uint64_t apsts;
+} hack_regs = {
+    .apsts = 1,
+};
+
 int hvf_get_registers(CPUState *cpu)
 {
     ARMCPU *arm_cpu = ARM_CPU(cpu);
@@ -324,7 +366,7 @@ int hvf_put_registers(CPUState *cpu)
     ret = hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_FPSR, vfp_get_fpsr(env));
     assert_hvf_ok(ret);
 
-    ret = hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_CPSR, pstate_read(env));
+    ret = hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_CPSR, (pstate_read(env) /*| PSTATE_SS*/) & ~PSTATE_D);
     assert_hvf_ok(ret);
 
     write_cpustate_to_list(arm_cpu, false);
@@ -333,6 +375,33 @@ int hvf_put_registers(CPUState *cpu)
         ret = hv_vcpu_set_sys_reg(cpu->hvf->fd, hvf_sreg_match[i].reg, val);
         assert_hvf_ok(ret);
     }
+
+    hv_vcpu_set_trap_debug_exceptions(cpu->hvf->fd, 1);
+
+            uint64_t tmp_pc;
+            hv_vcpu_get_reg(cpu->hvf->fd, HV_REG_PC, &tmp_pc);
+            if (tmp_pc & 0xffff000000000000ULL) {
+                /* Enable Single Step */
+                hv_vcpu_get_sys_reg(cpu->hvf->fd, HV_SYS_REG_MDSCR_EL1, &val);
+                val |= 1;
+                hv_vcpu_set_sys_reg(cpu->hvf->fd, HV_SYS_REG_MDSCR_EL1, val);
+
+                hv_vcpu_get_reg(cpu->hvf->fd, HV_REG_CPSR, &val);
+                val |= PSTATE_SS;
+                hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_CPSR, val);
+            }
+
+#if 0
+    hv_vcpu_get_sys_reg(cpu->hvf->fd, HV_SYS_REG_SPSR_EL1, &val);
+    val |= PSTATE_SS;
+    hv_vcpu_set_sys_reg(cpu->hvf->fd, HV_SYS_REG_SPSR_EL1, val);
+#endif
+
+    val = 1 | (0xf << 5) | (1 << 13);
+    hv_vcpu_set_sys_reg(cpu->hvf->fd, HV_SYS_REG_DBGBCR0_EL1, val);
+
+    val = 0xfffffe00073483dc;
+    hv_vcpu_set_sys_reg(cpu->hvf->fd, HV_SYS_REG_DBGBVR0_EL1, val);
 
     return 0;
 }
@@ -565,9 +634,56 @@ static uint64_t hvf_sysreg_read(CPUState *cpu, uint32_t reg)
         val &= ~ICC_CTLR_EL1_PRIBITS_MASK;
         val |= 4 << ICC_CTLR_EL1_PRIBITS_SHIFT;
         break;
+
+    case SYSREG_UNKNOWN1:
+    case SYSREG_UNKNOWN2:
+    case SYSREG_UNKNOWN3:
+    case SYSREG_UNKNOWN4:
+    case SYSREG_UNKNOWN5:
+    case SYSREG_UNKNOWN6:
+    case SYSREG_KERNELKEYLO_EL1:
+    case SYSREG_KERNELKEYHI_EL1:
+    case SYSREG_HID0:
+    case SYSREG_EHID0:
+    case SYSREG_HID1:
+    case SYSREG_EHID1:
+    case SYSREG_HID2:
+    case SYSREG_EHID2:
+    case SYSREG_HID3:
+    case SYSREG_EHID3:
+    case SYSREG_HID4:
+    case SYSREG_EHID4:
+    case SYSREG_HID5:
+    case SYSREG_EHID5:
+    case SYSREG_HID6:
+    case SYSREG_HID7:
+    case SYSREG_HID8:
+    case SYSREG_HID9:
+    case SYSREG_HID10:
+    case SYSREG_EHID10:
+    case SYSREG_HID11:
+    case SYSREG_EHID11:
+    case SYSREG_HID13:
+    case SYSREG_HID14:
+    case SYSREG_HID16:
+    case SYSREG_CYC_OVRD:
+        printf("XNU sysreg read %08x (op0=%d op1=%d op2=%d "
+                "crn=%d crm=%d)\n", reg, (reg >> 20) & 0x3,
+                (reg >> 14) & 0x7, (reg >> 17) & 0x7,
+                (reg >> 10) & 0xf, (reg >> 1) & 0xf);
+        break;
+    case SYSREG_APSTS_EL1:
+        val = hack_regs.apsts;
+        printf("Read APSTS (%#llx)\n", hack_regs.apsts);
+        break;
+    case SYSREG_APCTL_EL1:
+        val = hack_regs.apctl;
+        printf("Read APCTL (%#llx)\n", hack_regs.apctl);
+        break;
+
     default:
-        DPRINTF("unhandled sysreg read %08x (op0=%d op1=%d op2=%d "
-                "crn=%d crm=%d)", reg, (reg >> 20) & 0x3,
+        printf("unhandled sysreg read %08x (op0=%d op1=%d op2=%d "
+                "crn=%d crm=%d)\n", reg, (reg >> 20) & 0x3,
                 (reg >> 14) & 0x7, (reg >> 17) & 0x7,
                 (reg >> 10) & 0xf, (reg >> 1) & 0xf);
         break;
@@ -631,8 +747,59 @@ static void hvf_sysreg_write(CPUState *cpu, uint32_t reg, uint64_t val)
         hvf_sysreg_write_cp(cpu, reg, val);
         qemu_set_irq(arm_cpu->gt_timer_outputs[GTIMER_VIRT], 0);
         hv_vcpu_set_vtimer_mask(cpu->hvf->fd, false);
+
+    case SYSREG_UNKNOWN1:
+    case SYSREG_UNKNOWN2:
+    case SYSREG_UNKNOWN3:
+    case SYSREG_UNKNOWN4:
+    case SYSREG_UNKNOWN5:
+    case SYSREG_UNKNOWN6:
+    case SYSREG_KERNELKEYLO_EL1:
+    case SYSREG_KERNELKEYHI_EL1:
+    case SYSREG_HID0:
+    case SYSREG_EHID0:
+    case SYSREG_HID1:
+    case SYSREG_EHID1:
+    case SYSREG_HID2:
+    case SYSREG_EHID2:
+    case SYSREG_HID3:
+    case SYSREG_EHID3:
+    case SYSREG_HID4:
+    case SYSREG_EHID4:
+    case SYSREG_HID5:
+    case SYSREG_EHID5:
+    case SYSREG_HID6:
+    case SYSREG_HID7:
+    case SYSREG_HID8:
+    case SYSREG_HID9:
+    case SYSREG_HID10:
+    case SYSREG_EHID10:
+    case SYSREG_HID11:
+    case SYSREG_EHID11:
+    case SYSREG_HID13:
+    case SYSREG_HID14:
+    case SYSREG_HID16:
+    case SYSREG_CYC_OVRD:
+        printf("XNU sysreg write %08x (op0=%d op1=%d op2=%d "
+                "crn=%d crm=%d)\n", reg, (reg >> 20) & 0x3,
+                (reg >> 14) & 0x7, (reg >> 17) & 0x7,
+                (reg >> 10) & 0xf, (reg >> 1) & 0xf);
+        break;
+
+    case SYSREG_APSTS_EL1:
+        hack_regs.apsts = val;
+        printf("Write APSTS (%#llx)\n", hack_regs.apsts);
+        break;
+    case SYSREG_APCTL_EL1:
+        hack_regs.apctl = val;
+        printf("Write APCTL (%#llx)\n", hack_regs.apctl);
+        break;
+
     default:
-        DPRINTF("unhandled sysreg write %08x", reg);
+        printf("unhandled sysreg write %08x (op0=%d op1=%d op2=%d "
+                "crn=%d crm=%d)\n", reg, (reg >> 20) & 0x3,
+                (reg >> 14) & 0x7, (reg >> 17) & 0x7,
+                (reg >> 10) & 0xf, (reg >> 1) & 0xf);
         break;
     }
 }
@@ -770,6 +937,22 @@ int hvf_vcpu_exec(CPUState *cpu)
                 hvf_sysreg_write(cpu, reg, val);
             }
 
+{
+            uint64_t tmp_pc;
+            flush_cpu_state(cpu);
+            hv_vcpu_get_reg(cpu->hvf->fd, HV_REG_PC, &tmp_pc);
+            if (tmp_pc & 0xffff000000000000ULL) {
+                /* Enable Single Step */
+                hv_vcpu_get_sys_reg(cpu->hvf->fd, HV_SYS_REG_MDSCR_EL1, &val);
+                val |= 1;
+                hv_vcpu_set_sys_reg(cpu->hvf->fd, HV_SYS_REG_MDSCR_EL1, val);
+
+                hv_vcpu_get_reg(cpu->hvf->fd, HV_REG_CPSR, &val);
+                val |= PSTATE_SS;
+                hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_CPSR, val);
+            }
+}
+
             advance_pc = true;
             break;
         }
@@ -835,10 +1018,26 @@ int hvf_vcpu_exec(CPUState *cpu)
             }
             env->pc += 4;
             break;
+        case EC_SOFTWARESTEP: {
+            uint64_t val = 0;
+            uint64_t tmp_pc;
+
+            hv_vcpu_get_reg(cpu->hvf->fd, HV_REG_CPSR, &val);
+            val |= PSTATE_SS;
+            hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_CPSR, val);
+
+            hv_vcpu_get_reg(cpu->hvf->fd, HV_REG_PC, &tmp_pc);
+            if (tmp_pc & 0xffff000000000000ULL) {
+                printf("PC: 0x%016llx\n", tmp_pc);
+            }
+
+            break;
+        }
         default:
             cpu_synchronize_state(cpu);
             DPRINTF("exit: %llx [ec=0x%x pc=0x%llx]", syndrome, ec, env->pc);
             error_report("%llx: unhandled exit %llx", env->pc, exit_reason);
+            return -1;
         }
 
         if (advance_pc) {
