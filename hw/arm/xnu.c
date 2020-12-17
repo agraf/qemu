@@ -557,7 +557,7 @@ static void create_uart(const XnuMachineState *vms, int uart,
     char *nodename;
     hwaddr base = vms->memmap[uart].base;
     hwaddr size = vms->memmap[uart].size;
-    int irq = vms->irqmap[uart];
+//    int irq = vms->irqmap[uart];
     const char compat[] = "uart,16550\0ns16550";
     DeviceState *dev = qdev_new(TYPE_SERIAL_MM);
     SysBusDevice *s = SYS_BUS_DEVICE(dev);
@@ -591,9 +591,11 @@ printf("Spawning uart\n");
                          compat, sizeof(compat));
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
                                      2, base - vms->memmap[VIRT_ARM_IO].base, 2, size);
+#if 0
     qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
                                GIC_FDT_IRQ_TYPE_SPI, irq,
                                GIC_FDT_IRQ_FLAGS_LEVEL_HI);
+#endif
     qemu_fdt_setprop(vms->fdt, nodename, "boot-console", NULL, 0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "reg-shift", 2);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "reg-io-width", 4);
@@ -631,7 +633,7 @@ static void create_rtc(const XnuMachineState *vms)
     char *nodename;
     hwaddr base = vms->memmap[VIRT_RTC].base;
     hwaddr size = vms->memmap[VIRT_RTC].size;
-    int irq = vms->irqmap[VIRT_RTC];
+//    int irq = vms->irqmap[VIRT_RTC];
     const char compat[] = "arm,pl031\0arm,primecell";
 
 //    sysbus_create_simple("pl031", base, qdev_get_gpio_in(vms->gic, irq));
@@ -641,9 +643,11 @@ static void create_rtc(const XnuMachineState *vms)
     qemu_fdt_setprop(vms->fdt, nodename, "compatible", compat, sizeof(compat));
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
                                  2, base, 2, size);
+#if 0
     qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
                            GIC_FDT_IRQ_TYPE_SPI, irq,
                            GIC_FDT_IRQ_FLAGS_LEVEL_HI);
+#endif
     g_free(nodename);
 }
 
