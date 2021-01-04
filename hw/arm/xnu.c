@@ -681,17 +681,9 @@ static void create_xnu_options(XnuMachineState *vms)
 {
     void *fdt = vms->fdt;
     const char *node = "/options";
-    char nonce_seeds[0x60] = {
-        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
-        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
-        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
-        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
-        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
-        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', '\0',
-    };
 
+    /* Will be filled with nvram contents */
     qemu_fdt_add_subnode(fdt, node);
-    qemu_fdt_setprop(fdt, node, "nonce-seeds", nonce_seeds, sizeof(nonce_seeds));
 }
 
 static void create_xnu_defaults(XnuMachineState *vms)
