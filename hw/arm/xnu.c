@@ -192,6 +192,16 @@ struct XnuMachineState {
     uint64_t unknown_ppl3;
     uint64_t tlbi_rvae1is; // really is a sys, not a sysreg
     uint64_t unknown_pan1;
+    uint64_t ipi_sr;
+    uint64_t ipi_cr;
+    uint64_t aprr0_el1;
+    uint64_t aprr1_el1;
+    uint64_t ktrr_lock_el1;
+    uint64_t ktrr_lower_el1;
+    uint64_t ktrr_upper_el1;
+    uint64_t ktrr_unknown;
+    uint64_t aprr_mask_en_el1;
+    uint64_t aprr_mask_el0;
 };
 
 #define TYPE_XNU_MACHINE   MACHINE_TYPE_NAME("xnu")
@@ -359,6 +369,16 @@ XNU_CPREG_FUNCS(unknown_ppl2)
 XNU_CPREG_FUNCS(tlbi_rvae1is)
 XNU_CPREG_FUNCS(unknown_pan1)
 XNU_CPREG_FUNCS(unknown_ppl3)
+XNU_CPREG_FUNCS(ipi_sr)
+XNU_CPREG_FUNCS(ipi_cr)
+XNU_CPREG_FUNCS(aprr0_el1)
+XNU_CPREG_FUNCS(aprr1_el1)
+XNU_CPREG_FUNCS(ktrr_lock_el1)
+XNU_CPREG_FUNCS(ktrr_lower_el1)
+XNU_CPREG_FUNCS(ktrr_upper_el1)
+XNU_CPREG_FUNCS(ktrr_unknown)
+XNU_CPREG_FUNCS(aprr_mask_en_el1)
+XNU_CPREG_FUNCS(aprr_mask_el0)
 
 static const ARMCPRegInfo reginfo[] = {
     XNU_CPREG_DEF(unknown1, 3, 6, 15, 1, 0, PL1_RW),
@@ -418,6 +438,16 @@ static const ARMCPRegInfo reginfo[] = {
     XNU_CPREG_DEF(tlbi_rvae1is, 1, 0, 8, 2, 1, PL1_RW),
     XNU_CPREG_DEF(unknown_pan1, 3, 4, 15, 1, 3, PL1_RW),
     XNU_CPREG_DEF(unknown_ppl3, 3, 6, 15, 3, 0, PL1_RW),
+    XNU_CPREG_DEF(ipi_sr, 3, 5, 15, 1, 1, PL1_RW),
+    XNU_CPREG_DEF(ipi_cr, 3, 5, 15, 3, 1, PL1_RW),
+    XNU_CPREG_DEF(aprr0_el1, 3, 4, 15, 2, 0, PL1_RW), // 8020
+    XNU_CPREG_DEF(aprr1_el1, 3, 4, 15, 2, 1, PL1_RW), // 8020
+    XNU_CPREG_DEF(ktrr_lock_el1, 3, 4, 15, 2, 2, PL1_RW), // 8020
+    XNU_CPREG_DEF(ktrr_lower_el1, 3, 4, 15, 2, 3, PL1_RW), // 8020
+    XNU_CPREG_DEF(ktrr_upper_el1, 3, 4, 15, 2, 4, PL1_RW), // 8020
+    XNU_CPREG_DEF(ktrr_unknown, 3, 4, 15, 2, 5, PL1_RW), // 8020
+    XNU_CPREG_DEF(aprr_mask_en_el1, 3, 4, 15, 2, 6, PL1_RW), // 8020
+    XNU_CPREG_DEF(aprr_mask_el0, 3, 4, 15, 2, 7, PL1_RW), // 8020
     REGINFO_SENTINEL,
 };
 
@@ -578,6 +608,15 @@ static void create_xnu_options(XnuMachineState *vms)
     qemu_fdt_setprop(fdt, node, "nonce-seeds", nonce_seeds, sizeof(nonce_seeds));
 }
 
+static void create_xnu_defaults(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/defaults";
+
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop(fdt, node, "pmap-io-ranges", NULL, 0);
+}
+
 static void create_fdt(XnuMachineState *vms)
 {
     void *fdt = create_device_tree(&vms->fdt_size);
@@ -599,6 +638,7 @@ static void create_fdt(XnuMachineState *vms)
     create_kaslr_seed(vms, "/chosen");
     create_xnu_chosen(vms);
     create_xnu_options(vms);
+    create_xnu_defaults(vms);
 }
 
 static void fdt_add_cpu_nodes(const XnuMachineState *vms)
@@ -1037,10 +1077,12 @@ static void machvirt_init(MachineState *machine)
                                  &error_abort);
         define_arm_cp_regs_with_opaque(ARM_CPU(cs), reginfo, vms);
         vms->apsts_el1 = 1;
+        vms->apctl_el1 = 2; // 8020
+
+        qdev_realize(DEVICE(cpuobj), NULL, &error_fatal);
 
         qdev_connect_gpio_out(DEVICE(cpuobj), GTIMER_VIRT, qdev_get_gpio_in(DEVICE(cpuobj), ARM_CPU_FIQ));
 
-        qdev_realize(DEVICE(cpuobj), NULL, &error_fatal);
         object_unref(cpuobj);
     }
     fdt_add_cpu_nodes(vms);
