@@ -192,6 +192,8 @@ struct XnuMachineState {
     uint64_t unknown_ppl3;
     uint64_t tlbi_rvae1is; // really is a sys, not a sysreg
     uint64_t unknown_pan1;
+    uint64_t ipi_rr_local;
+    uint64_t ipi_rr_global;
     uint64_t ipi_sr;
     uint64_t ipi_cr;
     uint64_t aprr0_el1;
@@ -202,6 +204,32 @@ struct XnuMachineState {
     uint64_t ktrr_unknown;
     uint64_t aprr_mask_en_el1;
     uint64_t aprr_mask_el0;
+
+    uint64_t upmcr0;
+    uint64_t upmc8;
+    uint64_t upmesr0;
+    uint64_t upmc9;
+    uint64_t upmc10;
+    uint64_t upmecm0;
+    uint64_t upmc11;
+    uint64_t upmecm1;
+    uint64_t upmc12;
+    uint64_t upmpcm;
+    uint64_t upmc13;
+    uint64_t upmsr;
+    uint64_t upmc14;
+    uint64_t upmc0;
+    uint64_t upmc15;
+    uint64_t upmc1;
+    uint64_t upmecm2;
+    uint64_t upmc2;
+    uint64_t upmecm3;
+    uint64_t upmc3;
+    uint64_t upmc4;
+    uint64_t upmesr1;
+    uint64_t upmc5;
+    uint64_t upmc6;
+    uint64_t upmc7;
 };
 
 #define TYPE_XNU_MACHINE   MACHINE_TYPE_NAME("xnu")
@@ -371,6 +399,8 @@ XNU_CPREG_FUNCS(unknown_pan1)
 XNU_CPREG_FUNCS(unknown_ppl3)
 XNU_CPREG_FUNCS(ipi_sr)
 XNU_CPREG_FUNCS(ipi_cr)
+XNU_CPREG_FUNCS(ipi_rr_local)
+XNU_CPREG_FUNCS(ipi_rr_global)
 XNU_CPREG_FUNCS(aprr0_el1)
 XNU_CPREG_FUNCS(aprr1_el1)
 XNU_CPREG_FUNCS(ktrr_lock_el1)
@@ -379,6 +409,31 @@ XNU_CPREG_FUNCS(ktrr_upper_el1)
 XNU_CPREG_FUNCS(ktrr_unknown)
 XNU_CPREG_FUNCS(aprr_mask_en_el1)
 XNU_CPREG_FUNCS(aprr_mask_el0)
+XNU_CPREG_FUNCS(upmcr0)
+XNU_CPREG_FUNCS(upmc8)
+XNU_CPREG_FUNCS(upmesr0)
+XNU_CPREG_FUNCS(upmc9)
+XNU_CPREG_FUNCS(upmc10)
+XNU_CPREG_FUNCS(upmecm0)
+XNU_CPREG_FUNCS(upmc11)
+XNU_CPREG_FUNCS(upmecm1)
+XNU_CPREG_FUNCS(upmc12)
+XNU_CPREG_FUNCS(upmpcm)
+XNU_CPREG_FUNCS(upmc13)
+XNU_CPREG_FUNCS(upmsr)
+XNU_CPREG_FUNCS(upmc14)
+XNU_CPREG_FUNCS(upmc0)
+XNU_CPREG_FUNCS(upmc15)
+XNU_CPREG_FUNCS(upmc1)
+XNU_CPREG_FUNCS(upmecm2)
+XNU_CPREG_FUNCS(upmc2)
+XNU_CPREG_FUNCS(upmecm3)
+XNU_CPREG_FUNCS(upmc3)
+XNU_CPREG_FUNCS(upmc4)
+XNU_CPREG_FUNCS(upmesr1)
+XNU_CPREG_FUNCS(upmc5)
+XNU_CPREG_FUNCS(upmc6)
+XNU_CPREG_FUNCS(upmc7)
 
 static const ARMCPRegInfo reginfo[] = {
     XNU_CPREG_DEF(unknown1, 3, 6, 15, 1, 0, PL1_RW),
@@ -440,6 +495,8 @@ static const ARMCPRegInfo reginfo[] = {
     XNU_CPREG_DEF(unknown_ppl3, 3, 6, 15, 3, 0, PL1_RW),
     XNU_CPREG_DEF(ipi_sr, 3, 5, 15, 1, 1, PL1_RW),
     XNU_CPREG_DEF(ipi_cr, 3, 5, 15, 3, 1, PL1_RW),
+    XNU_CPREG_DEF(ipi_rr_local, 3, 5, 15, 0, 0, PL1_RW),
+    XNU_CPREG_DEF(ipi_rr_global, 3, 5, 15, 0, 1, PL1_RW),
     XNU_CPREG_DEF(aprr0_el1, 3, 4, 15, 2, 0, PL1_RW), // 8020
     XNU_CPREG_DEF(aprr1_el1, 3, 4, 15, 2, 1, PL1_RW), // 8020
     XNU_CPREG_DEF(ktrr_lock_el1, 3, 4, 15, 2, 2, PL1_RW), // 8020
@@ -448,6 +505,33 @@ static const ARMCPRegInfo reginfo[] = {
     XNU_CPREG_DEF(ktrr_unknown, 3, 4, 15, 2, 5, PL1_RW), // 8020
     XNU_CPREG_DEF(aprr_mask_en_el1, 3, 4, 15, 2, 6, PL1_RW), // 8020
     XNU_CPREG_DEF(aprr_mask_el0, 3, 4, 15, 2, 7, PL1_RW), // 8020
+
+    XNU_CPREG_DEF(upmcr0, 3, 7, 15, 0, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc8, 3, 7, 15, 0, 5, PL1_RW),
+    XNU_CPREG_DEF(upmesr0, 3, 7, 15, 1, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc9, 3, 7, 15, 1, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc10, 3, 7, 15, 2, 5, PL1_RW),
+    XNU_CPREG_DEF(upmecm0, 3, 7, 15, 3, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc11, 3, 7, 15, 3, 5, PL1_RW),
+    XNU_CPREG_DEF(upmecm1, 3, 7, 15, 4, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc12, 3, 7, 15, 4, 5, PL1_RW),
+    XNU_CPREG_DEF(upmpcm, 3, 7, 15, 5, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc13, 3, 7, 15, 5, 5, PL1_RW),
+    XNU_CPREG_DEF(upmsr, 3, 7, 15, 6, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc14, 3, 7, 15, 6, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc0, 3, 7, 15, 7, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc15, 3, 7, 15, 7, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc1, 3, 7, 15, 8, 4, PL1_RW),
+    XNU_CPREG_DEF(upmecm2, 3, 7, 15, 8, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc2, 3, 7, 15, 9, 4, PL1_RW),
+    XNU_CPREG_DEF(upmecm3, 3, 7, 15, 9, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc3, 3, 7, 15, 10, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc4, 3, 7, 15, 11, 4, PL1_RW),
+    XNU_CPREG_DEF(upmesr1, 3, 7, 15, 11, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc5, 3, 7, 15, 12, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc6, 3, 7, 15, 13, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc7, 3, 7, 15, 14, 4, PL1_RW),
+
     REGINFO_SENTINEL,
 };
 
@@ -587,6 +671,8 @@ static void create_xnu_chosen(XnuMachineState *vms)
     qemu_fdt_setprop_cell(fdt, node, "mix-n-match-prevention-status", 0);
     qemu_fdt_setprop_cell(fdt, node, "nvram-total-size", sizeof(nvram));
     qemu_fdt_setprop(fdt, node, "nvram-proxy-data", nvram, sizeof(nvram));
+    qemu_fdt_setprop_u64(fdt, node, "unique-chip-id", 1);
+    qemu_fdt_setprop_cell(fdt, node, "chip-id", 2);
     create_xnu_lock_regs(vms);
     create_xnu_memory_map(vms);
 }
@@ -646,7 +732,7 @@ static void fdt_add_cpu_nodes(const XnuMachineState *vms)
     int cpu;
 
     qemu_fdt_add_subnode(vms->fdt, "/cpus");
-    qemu_fdt_setprop_cell(vms->fdt, "/cpus", "#address-cells", 2);
+    qemu_fdt_setprop_cell(vms->fdt, "/cpus", "#address-cells", 1);
     qemu_fdt_setprop_cell(vms->fdt, "/cpus", "#size-cells", 0x0);
 
     for (cpu = vms->smp_cpus - 1; cpu >= 0; cpu--) {
@@ -658,8 +744,8 @@ static void fdt_add_cpu_nodes(const XnuMachineState *vms)
         qemu_fdt_setprop_string(vms->fdt, nodename, "compatible",
                                     armcpu->dtb_compatible);
 
-        qemu_fdt_setprop_u64(vms->fdt, nodename, "reg",
-                             armcpu->mp_affinity);
+        qemu_fdt_setprop_cell(vms->fdt, nodename, "reg",
+                              armcpu->mp_affinity);
 
         /* Declare CPU0 as boot CPU */
         if (cpu) {
@@ -669,6 +755,17 @@ static void fdt_add_cpu_nodes(const XnuMachineState *vms)
         }
 
         qemu_fdt_setprop_cell(vms->fdt, nodename, "timebase-frequency", armcpu->gt_cntfrq_hz);
+
+        qemu_fdt_setprop(vms->fdt, nodename, "no-aic-ipi-required", NULL, 0);
+//        qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupts", 0x46); // XXX
+
+        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "cpm-impl-reg",
+                                     2, vms->memmap[VIRT_ARM_IO].base + 0x18000,
+                                     2, 0x10000);
+
+        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "acc-impl-reg",
+                                     2, vms->memmap[VIRT_ARM_IO].base + 0x8000,
+                                     2, 0x50000);
 
         g_free(nodename);
     }
@@ -747,6 +844,18 @@ static void create_arm_io(const XnuMachineState *vms)
                                  2, vms->memmap[VIRT_ARM_IO].size);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 0x2);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 0x2);
+
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "acc-impl",
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x8000,
+                                 2, 0x8000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x10000,
+                                 2, 0x8000);
+
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "cpm-impl",
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x18000,
+                                 2, 0x8000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x20000,
+                                 2, 0x8000);
 
     g_free(nodename);
 }
