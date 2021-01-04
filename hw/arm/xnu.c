@@ -189,6 +189,7 @@ struct XnuMachineState {
     uint64_t vmsa_lockdown_el1;
     uint64_t unknown_ppl1;
     uint64_t unknown_ppl2;
+    uint64_t unknown_ppl3;
     uint64_t tlbi_rvae1is; // really is a sys, not a sysreg
     uint64_t unknown_pan1;
 };
@@ -357,6 +358,7 @@ XNU_CPREG_FUNCS(unknown_ppl1)
 XNU_CPREG_FUNCS(unknown_ppl2)
 XNU_CPREG_FUNCS(tlbi_rvae1is)
 XNU_CPREG_FUNCS(unknown_pan1)
+XNU_CPREG_FUNCS(unknown_ppl3)
 
 static const ARMCPRegInfo reginfo[] = {
     XNU_CPREG_DEF(unknown1, 3, 6, 15, 1, 0, PL1_RW),
@@ -409,11 +411,13 @@ static const ARMCPRegInfo reginfo[] = {
     XNU_CPREG_DEF(pmcr4, 3, 1, 15, 4, 0, PL1_RW),
     XNU_CPREG_DEF(cyc_cfg, 3, 5, 15, 4, 0, PL1_RW),
     XNU_CPREG_DEF(unknown7, 3, 6, 15, 1, 5, PL1_RW),
+    // bit 0x1 locks VBAR, bit 0x4 locks TCR, bit 0x10 locks TTBR1 and bit 0x8000000000000000 locks the M bit of SCTLR
     XNU_CPREG_DEF(vmsa_lockdown_el1, 3, 4, 15, 1, 2, PL1_RW),
     XNU_CPREG_DEF(unknown_ppl1, 3, 6, 15, 8, 0, PL1_RW),
     XNU_CPREG_DEF(unknown_ppl2, 3, 6, 15, 10, 1, PL1_RW),
     XNU_CPREG_DEF(tlbi_rvae1is, 1, 0, 8, 2, 1, PL1_RW),
     XNU_CPREG_DEF(unknown_pan1, 3, 4, 15, 1, 3, PL1_RW),
+    XNU_CPREG_DEF(unknown_ppl3, 3, 6, 15, 3, 0, PL1_RW),
     REGINFO_SENTINEL,
 };
 
@@ -486,14 +490,92 @@ static void create_xnu_lock_regs(XnuMachineState *vms)
     create_xnu_amcc(vms);
 }
 
+static void create_xnu_memory_map(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/chosen/memory-map";
+
+    /* XXX This needs to be synchronized with the phys and virt load
+     *     addrs of the boot_args struct */
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop_sized_cells(vms->fdt, node, "TrustCache",
+                                 2, vms->memmap[VIRT_MEM].base + 0x7000000,
+                                 2, 0x4000);
+}
+
+static uint8_t nvram_crc(uint8_t *data, uint32_t size)
+{
+    unsigned int i, sum;
+
+    /* Checksum */
+    sum = *data;
+    for (i = 2; i < size; i++) {
+        sum += data[i];
+        sum = (sum + ((sum & 0xff00) >> 8)) & 0xff;
+    }
+
+    return sum;
+}
+
 static void create_xnu_chosen(XnuMachineState *vms)
 {
     void *fdt = vms->fdt;
     const char *node = "/chosen";
+    char boot_manifest_hash[32] = { 1, };
+    struct {
+        uint8_t signature;
+        uint8_t checksum;
+        uint16_t len;
+        char name[12];
+        char data[512];
+    } __attribute__((packed)) nvram[] = {
+        {
+            .signature = 0x5a,
+            .name = "common",
+            .len = cpu_to_le16(sizeof(nvram[0]) / 16),
+            .data = "nonce-seeds=123",
+        }, {
+            .signature = 0x70,
+            .name = "system",
+            .len = cpu_to_le16(sizeof(nvram[0]) / 16),
+            .data = "system=hello",
+        }, {
+            .signature = 0x7f,
+            .name = "wwwwwwwwwwww",
+            .len = cpu_to_le16(sizeof(nvram[0]) / 16),
+            .data = "free"
+        },
+    };
+
+    nvram[0].checksum = nvram_crc((uint8_t *)&nvram[0], sizeof(nvram[0]));
+    nvram[1].checksum = nvram_crc((uint8_t *)&nvram[1], sizeof(nvram[1]));
+    nvram[2].checksum = nvram_crc((uint8_t *)&nvram[2], sizeof(nvram[2]));
 
     qemu_fdt_setprop_u64(fdt, node, "dram-base", vms->memmap[VIRT_MEM].base);
     qemu_fdt_setprop_u64(fdt, node, "dram-size", vms->memmap[VIRT_MEM].size);
+    qemu_fdt_setprop(fdt, node, "boot-manifest-hash", boot_manifest_hash, sizeof(boot_manifest_hash));
+    qemu_fdt_setprop_cell(fdt, node, "mix-n-match-prevention-status", 0);
+    qemu_fdt_setprop_cell(fdt, node, "nvram-total-size", sizeof(nvram));
+    qemu_fdt_setprop(fdt, node, "nvram-proxy-data", nvram, sizeof(nvram));
     create_xnu_lock_regs(vms);
+    create_xnu_memory_map(vms);
+}
+
+static void create_xnu_options(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/options";
+    char nonce_seeds[0x60] = {
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', '\0',
+    };
+
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop(fdt, node, "nonce-seeds", nonce_seeds, sizeof(nonce_seeds));
 }
 
 static void create_fdt(XnuMachineState *vms)
@@ -508,7 +590,7 @@ static void create_fdt(XnuMachineState *vms)
     vms->fdt = fdt;
 
     /* Header */
-    qemu_fdt_setprop_string(fdt, "/", "compatible", "linux,dummy-virt");
+    qemu_fdt_setprop_string(fdt, "/", "compatible", "AppleARM");
     qemu_fdt_setprop_cell(fdt, "/", "#address-cells", 0x2);
     qemu_fdt_setprop_cell(fdt, "/", "#size-cells", 0x2);
 
@@ -516,6 +598,7 @@ static void create_fdt(XnuMachineState *vms)
     qemu_fdt_add_subnode(fdt, "/chosen");
     create_kaslr_seed(vms, "/chosen");
     create_xnu_chosen(vms);
+    create_xnu_options(vms);
 }
 
 static void fdt_add_cpu_nodes(const XnuMachineState *vms)
@@ -954,6 +1037,8 @@ static void machvirt_init(MachineState *machine)
                                  &error_abort);
         define_arm_cp_regs_with_opaque(ARM_CPU(cs), reginfo, vms);
         vms->apsts_el1 = 1;
+
+        qdev_connect_gpio_out(DEVICE(cpuobj), GTIMER_VIRT, qdev_get_gpio_in(DEVICE(cpuobj), ARM_CPU_FIQ));
 
         qdev_realize(DEVICE(cpuobj), NULL, &error_fatal);
         object_unref(cpuobj);
