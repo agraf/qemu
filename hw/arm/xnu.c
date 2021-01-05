@@ -79,6 +79,8 @@
 #include "qemu/guest-random.h"
 #include "hw/char/serial.h"
 
+#define PHANDLE_AIC 0x42
+
 #define NUM_GICV2M_SPIS       64
 #define NUM_VIRTIO_TRANSPORTS 32
 #define NUM_SMMU_IRQS          4
@@ -100,6 +102,9 @@
 enum {
     VIRT_MEM,
     VIRT_ARM_IO,
+    VIRT_MCC,
+    VIRT_AIC,
+    VIRT_AIC_TIMEBASE,
     VIRT_CPUPERIPHS,
     VIRT_UART,
     VIRT_RTC,
@@ -135,6 +140,7 @@ struct XnuMachineState {
     void *fdt;
     int fdt_size;
     hwaddr highest_gpa;
+    DeviceState *aic;
 
     uint64_t unknown1;
     uint64_t unknown2;
@@ -286,6 +292,9 @@ OBJECT_DECLARE_TYPE(XnuMachineState, XnuMachineClass, XNU_MACHINE)
  */
 static const MemMapEntry base_memmap[] = {
     [VIRT_ARM_IO] =             { 0x01000000, 0x0e000000 },
+    [VIRT_AIC] =                { 0x02000000, 0x0000d000 },
+    [VIRT_AIC_TIMEBASE] =       { 0x02010000, 0x00001000 },
+    [VIRT_MCC] =                { 0x02100000, 0x00400000 },
     [VIRT_CPUPERIPHS] =         { 0x08100000, 0x00020000 },
     [VIRT_UART] =               { 0x09000000, 0x00001000 },
     [VIRT_RTC] =                { 0x09010000, 0x00001000 },
@@ -767,14 +776,13 @@ static void create_uart(const XnuMachineState *vms, int uart,
                         MemoryRegion *mem, Chardev *chr)
 {
     char *nodename;
+    hwaddr arm_io = vms->memmap[VIRT_ARM_IO].base;
     hwaddr base = vms->memmap[uart].base;
     hwaddr size = vms->memmap[uart].size;
-//    int irq = vms->irqmap[uart];
+    int irq = vms->irqmap[uart];
     const char compat[] = "uart,16550\0ns16550";
     DeviceState *dev = qdev_new(TYPE_SERIAL_MM);
     SysBusDevice *s = SYS_BUS_DEVICE(dev);
-
-printf("Spawning uart\n");
 
     qdev_prop_set_uint8(dev, "regshift", 2);
 
@@ -782,19 +790,13 @@ printf("Spawning uart\n");
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(mem, base,
                                 sysbus_mmio_get_region(s, 0));
-//    sysbus_connect_irq(s, 0, qdev_get_gpio_in(vms->gic, irq));
-
-    /* XNU doesn't parse ranges correctly I think, map the region twice */
-    MemoryRegion *serial_alias = g_new0(MemoryRegion, 1);
-    memory_region_init_alias(serial_alias, OBJECT(dev), "serial-alias",
-                             sysbus_mmio_get_region(s, 0), 0, 0x20);
-    memory_region_add_subregion(get_system_memory(), base - vms->memmap[VIRT_ARM_IO].base, serial_alias);
+    sysbus_connect_irq(s, 0, qdev_get_gpio_in(vms->aic, irq));
 
     /* Also map TX again at 0x20 ... */
     MemoryRegion *tx_alias = g_new0(MemoryRegion, 1);
     memory_region_init_alias(tx_alias, OBJECT(dev), "serial-alias",
                              sysbus_mmio_get_region(s, 0), 0, 0x20);
-    memory_region_add_subregion(get_system_memory(), base - vms->memmap[VIRT_ARM_IO].base + 0x20, tx_alias);
+    memory_region_add_subregion(get_system_memory(), base + 0x20, tx_alias);
 
     nodename = g_strdup_printf("/arm-io/uart@%" PRIx64, base);
     qemu_fdt_add_subnode(vms->fdt, nodename);
@@ -802,12 +804,9 @@ printf("Spawning uart\n");
     qemu_fdt_setprop(vms->fdt, nodename, "compatible",
                          compat, sizeof(compat));
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                     2, base - vms->memmap[VIRT_ARM_IO].base, 2, size);
-#if 0
-    qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
-                               GIC_FDT_IRQ_TYPE_SPI, irq,
-                               GIC_FDT_IRQ_FLAGS_LEVEL_HI);
-#endif
+                                     2, base - arm_io, 2, size);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupt-parent", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupts", irq);
     qemu_fdt_setprop(vms->fdt, nodename, "boot-console", NULL, 0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "reg-shift", 2);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "reg-io-width", 4);
@@ -817,10 +816,56 @@ printf("Spawning uart\n");
     g_free(nodename);
 }
 
+static void create_aic(XnuMachineState *vms)
+{
+    const char *nodename = "/arm-io/aic";
+    hwaddr arm_io= vms->memmap[VIRT_ARM_IO].base;
+    hwaddr base = vms->memmap[VIRT_AIC].base;
+    hwaddr size = vms->memmap[VIRT_AIC].size;
+
+    vms->aic = sysbus_create_simple("aic", base, NULL);
+    /* XXX SMP */
+    sysbus_connect_irq(SYS_BUS_DEVICE(vms->aic), 0,
+                       qdev_get_gpio_in(DEVICE(qemu_get_cpu(0)), ARM_CPU_IRQ));
+
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "aic,1");
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, base - arm_io, 2, size - 0x1000,
+                                 2, base - arm_io + size - 0x1000, 2, 0x1000);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "AAPL,phandle", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#interrupt-cells", 1);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "aic-version", 2);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#main-cpus", 1);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#shared-timestamps", 16);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "ipid-mask", 0, 0);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "target-destinations", 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "interrupt-controller", "master");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "interrupt-controller");
+}
+
+static void create_aic_tb(XnuMachineState *vms)
+{
+    const char *nodename = "/arm-io/aic-timebase";
+    hwaddr arm_io= vms->memmap[VIRT_ARM_IO].base;
+    hwaddr base = vms->memmap[VIRT_AIC_TIMEBASE].base;
+    hwaddr size = vms->memmap[VIRT_AIC_TIMEBASE].size;
+
+    /* XXX create device */
+
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "aic-timebase");
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, base - arm_io, 2, size);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "timer");
+
+    /* XXX aic-timebase */
+}
+
 static void create_arm_io(const XnuMachineState *vms)
 {
     char *nodename;
-    const char compat[] = "arm-io,t8103\0simple-bus";
+    const char compat[] = "arm-io,t8103\0arm-io,t8020\0simple-bus";
 
     nodename = g_strdup_printf("/arm-io");
     qemu_fdt_add_subnode(vms->fdt, nodename);
@@ -830,24 +875,61 @@ static void create_arm_io(const XnuMachineState *vms)
     qemu_fdt_setprop_cell(vms->fdt, nodename, "chip-revision", 0x11);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "fuse-revision", 0x0b);
 
-    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ranges",
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
                                  2, vms->memmap[VIRT_ARM_IO].base,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x2000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x4000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x6000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x8000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0xa000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0xc000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0xe000,
+                                 2, 0x2000);
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ranges",
+                                 2, 0,
                                  2, vms->memmap[VIRT_ARM_IO].base,
                                  2, vms->memmap[VIRT_ARM_IO].size);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 0x2);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 0x2);
 
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "acc-impl",
-                                 2, vms->memmap[VIRT_ARM_IO].base + 0x8000,
-                                 2, 0x8000,
-                                 2, vms->memmap[VIRT_ARM_IO].base + 0x10000,
-                                 2, 0x8000);
+                                 2, 0x210f00000ULL,
+                                 2, 0x2000,
+                                 2, 0x211f00000ULL,
+                                 2, 0x2000);
 
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "cpm-impl",
-                                 2, vms->memmap[VIRT_ARM_IO].base + 0x18000,
+                                 2, 0x210e40000ULL,
                                  2, 0x8000,
-                                 2, vms->memmap[VIRT_ARM_IO].base + 0x20000,
+                                 2, 0x211e40000ULL,
                                  2, 0x8000);
+
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "usbphy-frequency", 0x1);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "clock-frequencies",
+                           1, 2, 3, 4, 5, 6, 7, 8,
+                           1, 2, 3, 4, 5, 6, 7, 8,
+                           1, 2, 3, 4, 5, 6, 7, 8,
+                           1, 2, 3, 4, 5, 6, 7, 8,
+                           1, 2, 3, 4, 5, 6, 7, 8,
+                           1, 2, 3, 4, 5, 6, 7, 8);
+
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "clock-frequencies-nclk",
+                           3, 3, 3, 3, 3, 3, 3, 3,
+                           3, 3, 3, 3, 3, 3, 3, 3,
+                           3, 3, 3, 3, 3, 3, 3, 3,
+                           3, 3, 3, 3, 3, 3, 3, 3,
+                           3, 3, 3, 3, 3, 3, 3, 3,
+                           3, 3, 3, 3, 3, 3, 3, 3);
+
+    qemu_fdt_setprop(vms->fdt, nodename, "no-clock-gate", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "no-power-gate", NULL, 0);
 
     g_free(nodename);
 }
@@ -1196,6 +1278,8 @@ static void machvirt_init(MachineState *machine)
     }
 
     create_arm_io(vms);
+    create_aic(vms);
+    create_aic_tb(vms);
     create_uart(vms, VIRT_UART, sysmem, serial_hd(0));
 
     create_rtc(vms);
