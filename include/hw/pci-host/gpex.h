@@ -24,6 +24,7 @@
 #include "hw/sysbus.h"
 #include "hw/pci/pci.h"
 #include "hw/pci/pcie_host.h"
+#include "hw/pci/pcie_port.h"
 #include "qom/object.h"
 
 #define TYPE_GPEX_HOST "gpex-pcihost"
@@ -34,10 +35,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(GPEXRootState, GPEX_ROOT_DEVICE)
 
 #define GPEX_NUM_IRQS 4
 
-struct GPEXRootState {
+struct GenPCIERootPort {
     /*< private >*/
-    PCIDevice parent_obj;
+    PCIESlot parent_obj;
     /*< public >*/
+
+    bool migrate_msix;
+
+    /* additional resources to reserve */
+    PCIResReserve res_reserve;
 };
 
 struct GPEXHost {
@@ -45,7 +51,7 @@ struct GPEXHost {
     PCIExpressHost parent_obj;
     /*< public >*/
 
-    GPEXRootState gpex_root;
+    struct GenPCIERootPort gpex_root;
 
     MemoryRegion io_ioport;
     MemoryRegion io_mmio;
