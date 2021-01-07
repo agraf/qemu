@@ -117,6 +117,7 @@ enum {
     VIRT_PCIE_2,
     VIRT_PCIE_3,
     VIRT_PCIE_MMIO,
+    VIRT_PCIE_MMIO64,
     VIRT_PCIE_PIO,
     VIRT_PCIE_ECAM,
     VIRT_LOWMEMMAP_LAST,
@@ -297,7 +298,7 @@ OBJECT_DECLARE_TYPE(XnuMachineState, XnuMachineClass, XNU_MACHINE)
  * to accommodate guests using 64K pages.
  */
 static const MemMapEntry base_memmap[] = {
-    [VIRT_ARM_IO] =             { 0x01000000, 0x0e000000 },
+    [VIRT_ARM_IO] =             { 0x01000000, 0x3f000000 },
     [VIRT_AIC] =                { 0x02000000, 0x0000d000 },
     [VIRT_AIC_TIMEBASE] =       { 0x02010000, 0x00001000 },
     [VIRT_MCC] =                { 0x02100000, 0x00400000 },
@@ -308,8 +309,9 @@ static const MemMapEntry base_memmap[] = {
     [VIRT_DART] =               { 0x09030000, 0x00004000 },
     [VIRT_PCIE] =               { 0x09100000, 0x00400000 },
     [VIRT_PCIE_ECAM] =          { 0x0a000000, 0x01000000 },
-    [VIRT_PCIE_MMIO] =          { 0x10000000, 0x2eff0000 },
-    [VIRT_PCIE_PIO] =           { 0x3eff0000, 0x00010000 },
+    [VIRT_PCIE_MMIO] =          { 0x10000000, 0x10000000 },
+    [VIRT_PCIE_MMIO64] =        { 0x21000000, 0x1f000000 },
+//    [VIRT_PCIE_PIO] =           { 0x3eff0000, 0x00010000 },
     /* Actual RAM size depends on initial RAM and device memory settings */
     [VIRT_MEM] =                { GiB, LEGACY_RAMLIMIT_BYTES },
 };
@@ -1094,6 +1096,11 @@ static void create_dart(const XnuMachineState *vms)
     hwaddr arm_io = vms->memmap[VIRT_ARM_IO].base;
     hwaddr base = vms->memmap[VIRT_DART].base;
     hwaddr size = vms->memmap[VIRT_DART].size;
+    DeviceState *dev;
+
+    dev = sysbus_create_simple("dart", base, NULL);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                       qdev_get_gpio_in(vms->aic, a15irqmap[VIRT_DART]));
 
 /*
             {
@@ -1138,7 +1145,7 @@ static void create_dart(const XnuMachineState *vms)
     qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "dart");
     qemu_fdt_setprop_cell(vms->fdt, nodename, "AAPL,phandle", PHANDLE_DART);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "vm-base", 0);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "vm-size", 0x1000);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "vm-size", 0x10000000);
     qemu_fdt_setprop_cells(vms->fdt, nodename, "error-reflector", 0, 0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "page-size", 0x1000);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupt-parent", PHANDLE_AIC);
@@ -1171,9 +1178,12 @@ static void create_pcie_dev1(const XnuMachineState *vms)
 
     qemu_fdt_add_subnode(vms->fdt, nodename);
     qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "pcie-device");
-    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "pci1b36,10");
+//    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "pci1b36,10");
     qemu_fdt_setprop_string(vms->fdt, nodename, "AAPL,unit-string", "00000000");
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "iommu-parent", PHANDLE_DART_SLOT0);
+//    qemu_fdt_setprop_cell(vms->fdt, nodename, "iommu-parent", PHANDLE_DART_SLOT0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "built-in", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 1);
 
     g_free(nodename);
 }
@@ -1188,7 +1198,8 @@ static void create_pcie_bridge(const XnuMachineState *vms, int id)
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#msi-vectors", 8);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "t-refclk-to-perst", 0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "default-apcie-options", 0x80f00001);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 1);
+//    qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 1);
+//    qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 0);
     qemu_fdt_setprop_cells(vms->fdt, nodename, "function-perst", PHANDLE_AIC, 0, 0, 0);
     qemu_fdt_setprop_cells(vms->fdt, nodename, "function-clkreq", PHANDLE_AIC, 0, 0, 0);
     qemu_fdt_setprop_cells(vms->fdt, nodename, "function-dart_force_active", PHANDLE_DART, 0x46616374);
@@ -1210,6 +1221,8 @@ static void create_pcie(XnuMachineState *vms)
     hwaddr arm_io = vms->memmap[VIRT_ARM_IO].base;
     hwaddr base_mmio = vms->memmap[VIRT_PCIE_MMIO].base;
     hwaddr size_mmio = vms->memmap[VIRT_PCIE_MMIO].size;
+    hwaddr base_mmio64 = vms->memmap[VIRT_PCIE_MMIO64].base;
+    hwaddr size_mmio64 = vms->memmap[VIRT_PCIE_MMIO64].size;
     hwaddr base_pio = vms->memmap[VIRT_PCIE_PIO].base;
 //    hwaddr size_pio = vms->memmap[VIRT_PCIE_PIO].size;
     hwaddr base_pcie = vms->memmap[VIRT_PCIE].base;
@@ -1287,10 +1300,9 @@ static void create_pcie(XnuMachineState *vms)
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#msi-vectors", 32);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupt-parent", PHANDLE_AIC);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "msi-parent-controller", PHANDLE_AIC);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "#ports", 1);
-    qemu_fdt_setprop_cells(vms->fdt, nodename, "dev-range", 1, 0xff);
-    if (0) qemu_fdt_setprop_cells(vms->fdt, nodename, "bus-range", 0, nr_pcie_buses - 1);
-    qemu_fdt_setprop_cells(vms->fdt, nodename, "bus-range", 0, 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#ports", 3);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "dev-range", 0, 0xff);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "bus-range", 0, nr_pcie_buses - 1);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "lane-cfg", 0);
     qemu_fdt_setprop_u64(vms->fdt, nodename, "msi-address", 0xfffff000);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "msi-vector-offset", 0);
@@ -1325,10 +1337,8 @@ static void create_pcie(XnuMachineState *vms)
                                  2, base_pcie - arm_io + 0x30d000, 2, 0x6000);
 
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ranges",
-#if 0
-                                 1, FDT_PCI_RANGE_IOPORT, 2, 0,
-                                 2, base_pio - arm_io, 2, size_pio,
-#endif
+                                 1, FDT_PCI_RANGE_RELOCATABLE | FDT_PCI_RANGE_MMIO_64BIT, 2, base_mmio64,
+                                 2, base_mmio64 - arm_io, 2, size_mmio64,
                                  1, FDT_PCI_RANGE_MMIO, 2, base_mmio,
                                  2, base_mmio - arm_io, 2, size_mmio);
 

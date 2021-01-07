@@ -29,8 +29,18 @@
 static inline PCIDevice *pcie_dev_find_by_mmcfg_addr(PCIBus *s,
                                                      uint32_t mmcfg_addr)
 {
-    return pci_find_device(s, PCIE_MMCFG_BUS(mmcfg_addr),
-                           PCIE_MMCFG_DEVFN(mmcfg_addr));
+    int bus = 0; //PCIE_MMCFG_BUS(mmcfg_addr);
+    int devfn = 31; // PCIE_MMCFG_DEVFN(mmcfg_addr);
+
+    /* root port */
+    if (!PCIE_MMCFG_BUS(mmcfg_addr) && !PCIE_MMCFG_DEVFN(mmcfg_addr))
+        devfn = 0;
+
+    /* device ports */
+    if (PCIE_MMCFG_BUS(mmcfg_addr) && !PCIE_MMCFG_DEVFN(mmcfg_addr))
+        devfn = PCIE_MMCFG_BUS(mmcfg_addr) << 3;
+
+    return pci_find_device(s, bus, devfn);
 }
 
 static void pcie_mmcfg_data_write(void *opaque, hwaddr mmcfg_addr,
