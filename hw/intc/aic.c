@@ -5,6 +5,7 @@
 #include "qemu/module.h"
 #include "trace.h"
 #include "hw/sysbus.h"
+#include "hw/pci/msi.h"
 
 #define TYPE_AIC          "aic"
 #define AIC_MAX_IRQS      64
@@ -153,11 +154,17 @@ static void aic_init(Object *obj)
     sysbus_init_irq(SYS_BUS_DEVICE(s), &s->irq);
 }
 
+static void aic_realize(DeviceState *dev, Error **errp)
+{
+    msi_nonbroken = true;
+}
+
 static void aic_class_init(ObjectClass *klass, void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->reset = aic_reset;
+    dc->realize = aic_realize;
 }
 
 static TypeInfo aic_info = {

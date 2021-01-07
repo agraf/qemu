@@ -1555,7 +1555,7 @@ static void handle_detach(GdbCmdContext *gdb_ctx, void *user_ctx)
         gdbserver_state.g_cpu = gdb_first_attached_cpu();
     }
 
-    if (!gdbserver_state.c_cpu) {
+    if (0 && !gdbserver_state.c_cpu) {
         /* No more process attached */
         gdb_syscall_mode = GDB_SYS_DISABLED;
         gdb_continue();

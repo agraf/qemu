@@ -79,7 +79,9 @@
 #include "qemu/guest-random.h"
 #include "hw/char/serial.h"
 
-#define PHANDLE_AIC 0x42
+#define PHANDLE_AIC		0x42
+#define PHANDLE_DART		0x43
+#define PHANDLE_DART_SLOT0	0x44
 
 #define NUM_GICV2M_SPIS       64
 #define NUM_VIRTIO_TRANSPORTS 32
@@ -103,6 +105,7 @@ enum {
     VIRT_MEM,
     VIRT_ARM_IO,
     VIRT_MCC,
+    VIRT_DART,
     VIRT_AIC,
     VIRT_AIC_TIMEBASE,
     VIRT_CPUPERIPHS,
@@ -110,6 +113,9 @@ enum {
     VIRT_RTC,
     VIRT_FW_CFG,
     VIRT_PCIE,
+    VIRT_PCIE_1,
+    VIRT_PCIE_2,
+    VIRT_PCIE_3,
     VIRT_PCIE_MMIO,
     VIRT_PCIE_PIO,
     VIRT_PCIE_ECAM,
@@ -299,9 +305,11 @@ static const MemMapEntry base_memmap[] = {
     [VIRT_UART] =               { 0x09000000, 0x00001000 },
     [VIRT_RTC] =                { 0x09010000, 0x00001000 },
     [VIRT_FW_CFG] =             { 0x09020000, 0x00000018 },
+    [VIRT_DART] =               { 0x09030000, 0x00004000 },
+    [VIRT_PCIE] =               { 0x09100000, 0x00400000 },
+    [VIRT_PCIE_ECAM] =          { 0x0a000000, 0x01000000 },
     [VIRT_PCIE_MMIO] =          { 0x10000000, 0x2eff0000 },
     [VIRT_PCIE_PIO] =           { 0x3eff0000, 0x00010000 },
-    [VIRT_PCIE_ECAM] =          { 0x3f000000, 0x01000000 },
     /* Actual RAM size depends on initial RAM and device memory settings */
     [VIRT_MEM] =                { GiB, LEGACY_RAMLIMIT_BYTES },
 };
@@ -309,7 +317,10 @@ static const MemMapEntry base_memmap[] = {
 static const int a15irqmap[] = {
     [VIRT_UART] = 1,
     [VIRT_RTC] = 2,
-    [VIRT_PCIE] = 3, /* ... to 6 */
+    [VIRT_PCIE_1] = 3,
+    [VIRT_PCIE_2] = 4,
+    [VIRT_PCIE_3] = 5,
+    [VIRT_DART] = 6,
 };
 
 static const char *valid_cpus[] = {
@@ -695,13 +706,46 @@ static void create_xnu_options(XnuMachineState *vms)
     qemu_fdt_add_subnode(fdt, node);
 }
 
+typedef struct pmap_io_range {
+    uint64_t addr;
+    uint64_t len;
+    #define PMAP_ATTR_WIMG_MASK               0x003F
+    #define PMAP_ATTR_WIMG(x)                 ((x) & PP_ATTR_WIMG_MASK)
+
+    #define PMAP_ATTR_REFERENCED              0x0040
+    #define PMAP_ATTR_MODIFIED                0x0080
+
+    #define PMAP_ATTR_INTERNAL                0x0100
+    #define PMAP_ATTR_REUSABLE                0x0200
+    #define PMAP_ATTR_ALTACCT                 0x0400
+    #define PMAP_ATTR_NOENCRYPT               0x0800
+
+    #define PMAP_ATTR_REFFAULT                0x1000
+    #define PMAP_ATTR_MODFAULT                0x2000
+    #define PMAP_ATTR_MONITOR                 0x4000
+    #define PMAP_ATTR_NO_MONITOR              0x8000
+    #define PMAP_IO_RANGE_STRONG_SYNC         (1UL << 31) // Strong DSB required for pages in this range
+    #define PMAP_IO_RANGE_CARVEOUT            (1UL << 30) // Corresponds to memory carved out by bootloader
+    #define PMAP_IO_RANGE_NEEDS_HIBERNATING   (1UL << 29) // Pages in this range need to be included in the hibernation image
+    uint32_t attr;
+    uint32_t signature; // 4CC
+} __attribute__((packed)) pmap_io_range_t;
+
 static void create_xnu_defaults(XnuMachineState *vms)
 {
     void *fdt = vms->fdt;
     const char *node = "/defaults";
+    pmap_io_range_t ranges[] = {
+        {
+            .addr = vms->memmap[VIRT_DART].base,
+            .len = vms->memmap[VIRT_DART].size,
+            .attr = PMAP_ATTR_MONITOR,
+            .signature = 0x44534944,
+        },
+    };
 
     qemu_fdt_add_subnode(fdt, node);
-    qemu_fdt_setprop(fdt, node, "pmap-io-ranges", NULL, 0);
+    qemu_fdt_setprop(fdt, node, "pmap-io-ranges", ranges, sizeof(ranges));
 }
 
 static void create_fdt(XnuMachineState *vms)
@@ -1044,14 +1088,132 @@ static void create_pcie_irq_map(const XnuMachineState *vms,
 }
 #endif
 
+static void create_dart(const XnuMachineState *vms)
+{
+    char *nodename = g_strdup_printf("/arm-io/dart-apcie0");
+    hwaddr arm_io = vms->memmap[VIRT_ARM_IO].base;
+    hwaddr base = vms->memmap[VIRT_DART].base;
+    hwaddr size = vms->memmap[VIRT_DART].size;
+
+/*
+            {
+               "AAPL,phandle" : "3b 00 00 00",
+               "vm-base" : "00 00 10 00",
+               "vm-size" : "00 00 e0 3f",
+               "error-reflector" : "00 c0 ff 3c 02 00 00 00",
+               "name" : "dart-apcie0<0>",
+               "page-size" : "00 40 00 00",
+               "interrupt-parent" : "5c 00 00 00",
+               "diag-config" : "00 21 00 80",
+               "vm-offset" : "00 00 00 00 00 00 00 08",
+               "tlb-invalid-refetch" : "",
+               "compatible" : "dart,t8020<0>",
+               "dart-options" : "17 00 00 00",
+               "interrupts" : "b8 02 00 00",
+               "instance" : "54 52 41 44 44 41 52 54 00 00 00 00",
+               "device_type" : "dart<0>",
+               "reg" : "00 80 00 81 06 00 00 00 00 40 00 00 00 00 00 00",
+               "manual-availability" : "01 00 00 00",
+               "children" : [
+                  {
+                     "children" : [],
+                     "AAPL,phandle" : "3c 00 00 00",
+                     "compatible" : "iommu-mapper<0>",
+                     "name" : "mapper-apcie0-wlan<0>",
+                     "device_type" : "dart-mapper<0>"
+                  },
+                  {
+                     "name" : "mapper-apcie0-bt<0>",
+                     "device_type" : "dart-mapper<0>",
+                     "compatible" : "iommu-mapper<0>",
+                     "AAPL,phandle" : "3d 00 00 00",
+                     "children" : []
+                  }
+               ]
+            },
+*/
+
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "dart,t8020");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "dart");
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "AAPL,phandle", PHANDLE_DART);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "vm-base", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "vm-size", 0x1000);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "error-reflector", 0, 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "page-size", 0x1000);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupt-parent", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupts", a15irqmap[VIRT_DART]);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "instance", 0x44415254, 0x54524144, 0x0);
+    qemu_fdt_setprop_u64(vms->fdt, nodename, "vm-offset", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "diag-config", 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "tlb-invalid-refetch", NULL, 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "dart-options", 0x17);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "manual-availability", 1);
+
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, base - arm_io, 2, size);
+
+    g_free(nodename);
+
+    nodename = g_strdup_printf("/arm-io/dart-apcie0/slot0");
+
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "AAPL,phandle", PHANDLE_DART_SLOT0);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "dart-mapper");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "iommu-wrapper");
+
+    g_free(nodename);
+}
+
+static void create_pcie_dev1(const XnuMachineState *vms)
+{
+    char *nodename = g_strdup_printf("/arm-io/pcie/pci-bridge0/dev1");
+
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "pcie-device");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "pci1b36,10");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "AAPL,unit-string", "00000000");
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "iommu-parent", PHANDLE_DART_SLOT0);
+
+    g_free(nodename);
+}
+
+static void create_pcie_bridge(const XnuMachineState *vms, int id)
+{
+    char *nodename = g_strdup_printf("/arm-io/pcie/pci-bridge%d", id);
+
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "msi-vector-base", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "apcie-port", id);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#msi-vectors", 8);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "t-refclk-to-perst", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "default-apcie-options", 0x80f00001);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 1);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-perst", PHANDLE_AIC, 0, 0, 0);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-clkreq", PHANDLE_AIC, 0, 0, 0);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-dart_force_active", PHANDLE_DART, 0x46616374);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-dart_request_sid", PHANDLE_DART, 0x53526571);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-dart_release_sid", PHANDLE_DART, 0x5352656c);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-dart_self", PHANDLE_DART, 0x53656c66);
+    qemu_fdt_setprop(vms->fdt, nodename, "no-refclk-gating", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "manual-enable", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "manual-enable-s2r", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "built-in", NULL, 0);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "AAPL,unit-string", "00000000");
+
+    if (1) create_pcie_dev1(vms);
+    g_free(nodename);
+}
+
 static void create_pcie(XnuMachineState *vms)
 {
+    hwaddr arm_io = vms->memmap[VIRT_ARM_IO].base;
     hwaddr base_mmio = vms->memmap[VIRT_PCIE_MMIO].base;
     hwaddr size_mmio = vms->memmap[VIRT_PCIE_MMIO].size;
     hwaddr base_pio = vms->memmap[VIRT_PCIE_PIO].base;
-    hwaddr size_pio = vms->memmap[VIRT_PCIE_PIO].size;
+//    hwaddr size_pio = vms->memmap[VIRT_PCIE_PIO].size;
+    hwaddr base_pcie = vms->memmap[VIRT_PCIE].base;
     hwaddr base_ecam, size_ecam;
-    hwaddr base = base_mmio;
     int nr_pcie_buses;
     int irq = vms->irqmap[VIRT_PCIE];
     MemoryRegion *mmio_alias;
@@ -1063,7 +1225,7 @@ static void create_pcie(XnuMachineState *vms)
     int i, ecam_id;
     PCIHostState *pci;
 
-    dev = qdev_new(TYPE_GPEX_HOST);
+    dev = qdev_new("apcie");
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
 
     ecam_id = VIRT_PCIE_ECAM;
@@ -1091,10 +1253,13 @@ static void create_pcie(XnuMachineState *vms)
     /* Map IO port space */
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 2, base_pio);
 
+    /* Map APCIE registers */
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 3, base_pcie);
+
     for (i = 0; i < GPEX_NUM_IRQS; i++) {
 #if 0
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), i,
-                           qdev_get_gpio_in(vms->gic, irq + i));
+                           qdev_get_gpio_in(vms->aic, irq + i));
 #endif
         gpex_set_irq_num(GPEX_HOST(dev), i, irq + i);
     }
@@ -1112,29 +1277,68 @@ static void create_pcie(XnuMachineState *vms)
         }
     }
 
-    nodename = vms->pciehb_nodename = g_strdup_printf("/pcie@%" PRIx64, base);
+    nodename = vms->pciehb_nodename = g_strdup_printf("/arm-io/pcie");
     qemu_fdt_add_subnode(vms->fdt, nodename);
     qemu_fdt_setprop_string(vms->fdt, nodename,
-                            "compatible", "pci-host-ecam-generic");
+                            "compatible", "apcie,t8103");
     qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "pci");
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 3);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 2);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "linux,pci-domain", 0);
-    qemu_fdt_setprop_cells(vms->fdt, nodename, "bus-range", 0,
-                           nr_pcie_buses - 1);
-    qemu_fdt_setprop(vms->fdt, nodename, "dma-coherent", NULL, 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#msi-vectors", 32);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupt-parent", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "msi-parent-controller", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#ports", 1);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "dev-range", 1, 0xff);
+    if (0) qemu_fdt_setprop_cells(vms->fdt, nodename, "bus-range", 0, nr_pcie_buses - 1);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "bus-range", 0, 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "lane-cfg", 0);
+    qemu_fdt_setprop_u64(vms->fdt, nodename, "msi-address", 0xfffff000);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "msi-vector-offset", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "pci-aer-correctable", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "pci-aer-uncorrectable", 1);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
+                           a15irqmap[VIRT_PCIE_1], a15irqmap[VIRT_PCIE_2], a15irqmap[VIRT_PCIE_3]);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "clock-gates", 0, 0, 0);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "link-state-power", 0, 0, 0, 0);
 
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                 2, base_ecam, 2, size_ecam);
+                                 2, base_ecam - arm_io, 2, size_ecam,
+                                 2, base_pcie - arm_io, 2, 0x40000,
+                                 2, base_pcie - arm_io + 0x40000, 2, 0x90000,
+                                 2, base_pcie - arm_io + 0xd0000, 2, 0x20000,
+                                 2, base_pcie - arm_io + 0xf0000, 2, 0x4000,
+                                 2, base_pcie - arm_io + 0xf4000, 2, 0x1000,
+                                 /* port0 */
+                                 2, base_pcie - arm_io + 0x100000, 2, 0x8000,
+                                 2, base_pcie - arm_io + 0x108000, 2, 0x1000,
+                                 2, base_pcie - arm_io + 0x109000, 2, 0x4000,
+                                 2, base_pcie - arm_io + 0x10d000, 2, 0x16610,
+                                 /* port1 */
+                                 2, base_pcie - arm_io + 0x200000, 2, 0x8000,
+                                 2, base_pcie - arm_io + 0x208000, 2, 0x1000,
+                                 2, base_pcie - arm_io + 0x209000, 2, 0x4000,
+                                 2, base_pcie - arm_io + 0x20d000, 2, 0x6000,
+                                 /* port2 */
+                                 2, base_pcie - arm_io + 0x300000, 2, 0x8000,
+                                 2, base_pcie - arm_io + 0x308000, 2, 0x1000,
+                                 2, base_pcie - arm_io + 0x309000, 2, 0x4000,
+                                 2, base_pcie - arm_io + 0x30d000, 2, 0x6000);
 
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ranges",
+#if 0
                                  1, FDT_PCI_RANGE_IOPORT, 2, 0,
-                                 2, base_pio, 2, size_pio,
+                                 2, base_pio - arm_io, 2, size_pio,
+#endif
                                  1, FDT_PCI_RANGE_MMIO, 2, base_mmio,
-                                 2, base_mmio, 2, size_mmio);
+                                 2, base_mmio - arm_io, 2, size_mmio);
 
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "#interrupt-cells", 1);
-//    create_pcie_irq_map(vms, vms->gic_phandle, irq, nodename);
+    create_pcie_bridge(vms, 0);
+#if 0
+    /* XXX these show up as buses */
+    create_pcie_bridge(vms, 1);
+    create_pcie_bridge(vms, 2);
+#endif
+    create_dart(vms);
 }
 
 static void *machvirt_dtb(const struct arm_boot_info *binfo, int *fdt_size)
