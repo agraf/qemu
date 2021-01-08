@@ -639,6 +639,26 @@ static void create_xnu_memory_map(XnuMachineState *vms)
                                  2, 0x4000);
 }
 
+static void create_xnu_sb_hashes(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/chosen/secure-boot-hashes";
+
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop_string(fdt, node, "system-volume-auth-blob", "3EBEC1BD-7208-4BCC-8F5F-89FCFC5");
+}
+
+static void create_xnu_asmb(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/chosen/asmb";
+
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop_u64(fdt, node, "lp-sip0", 0x800);
+    qemu_fdt_setprop_cell(fdt, node, "lp-sip1", 1);
+    qemu_fdt_setprop_cell(fdt, node, "lp-sip2", 1);
+}
+
 static uint8_t nvram_crc(uint8_t *data, uint32_t size)
 {
     unsigned int i, sum;
@@ -695,8 +715,14 @@ static void create_xnu_chosen(XnuMachineState *vms)
     qemu_fdt_setprop(fdt, node, "nvram-proxy-data", nvram, sizeof(nvram));
     qemu_fdt_setprop_u64(fdt, node, "unique-chip-id", 1);
     qemu_fdt_setprop_cell(fdt, node, "chip-id", 2);
+    qemu_fdt_setprop_cell(fdt, node, "internal-use-only-unit", 1);
+//    qemu_fdt_setprop_string(fdt, node, "boot-uuid", "3EBEC1BD-7208-4BCC-8F5F-89FCFC5A3960");
+    qemu_fdt_setprop_string(fdt, node, "boot-uuid", "31339EBB-B41E-43F3-81F3-5FEE54864C25");
+    qemu_fdt_setprop_string(fdt, node, "root-snapshot-name", "com.apple.os.update-1CACCA8B9167E48660AF1212F25BE50BEA7E29C025BADFC0801A643798DFE322");
     create_xnu_lock_regs(vms);
     create_xnu_memory_map(vms);
+    create_xnu_sb_hashes(vms);
+    if (0) create_xnu_asmb(vms);
 }
 
 static void create_xnu_options(XnuMachineState *vms)
@@ -1102,44 +1128,6 @@ static void create_dart(const XnuMachineState *vms)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
                        qdev_get_gpio_in(vms->aic, a15irqmap[VIRT_DART]));
 
-/*
-            {
-               "AAPL,phandle" : "3b 00 00 00",
-               "vm-base" : "00 00 10 00",
-               "vm-size" : "00 00 e0 3f",
-               "error-reflector" : "00 c0 ff 3c 02 00 00 00",
-               "name" : "dart-apcie0<0>",
-               "page-size" : "00 40 00 00",
-               "interrupt-parent" : "5c 00 00 00",
-               "diag-config" : "00 21 00 80",
-               "vm-offset" : "00 00 00 00 00 00 00 08",
-               "tlb-invalid-refetch" : "",
-               "compatible" : "dart,t8020<0>",
-               "dart-options" : "17 00 00 00",
-               "interrupts" : "b8 02 00 00",
-               "instance" : "54 52 41 44 44 41 52 54 00 00 00 00",
-               "device_type" : "dart<0>",
-               "reg" : "00 80 00 81 06 00 00 00 00 40 00 00 00 00 00 00",
-               "manual-availability" : "01 00 00 00",
-               "children" : [
-                  {
-                     "children" : [],
-                     "AAPL,phandle" : "3c 00 00 00",
-                     "compatible" : "iommu-mapper<0>",
-                     "name" : "mapper-apcie0-wlan<0>",
-                     "device_type" : "dart-mapper<0>"
-                  },
-                  {
-                     "name" : "mapper-apcie0-bt<0>",
-                     "device_type" : "dart-mapper<0>",
-                     "compatible" : "iommu-mapper<0>",
-                     "AAPL,phandle" : "3d 00 00 00",
-                     "children" : []
-                  }
-               ]
-            },
-*/
-
     qemu_fdt_add_subnode(vms->fdt, nodename);
     qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "dart,t8020");
     qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "dart");
@@ -1172,25 +1160,28 @@ static void create_dart(const XnuMachineState *vms)
     g_free(nodename);
 }
 
-static void create_pcie_dev1(const XnuMachineState *vms)
+static void create_pcie_dev(const XnuMachineState *vms, int bridge, int devid)
 {
-    char *nodename = g_strdup_printf("/arm-io/pcie/pci-bridge0/dev1");
+    char *nodename = g_strdup_printf("/arm-io/pcie/pci-bridge%d/dev%d", bridge, devid);
+    char *unit = g_strdup_printf("%08X", devid);
 
     qemu_fdt_add_subnode(vms->fdt, nodename);
     qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "pcie-device");
 //    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "pci1b36,10");
-    qemu_fdt_setprop_string(vms->fdt, nodename, "AAPL,unit-string", "00000000");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "AAPL,unit-string", unit);
 //    qemu_fdt_setprop_cell(vms->fdt, nodename, "iommu-parent", PHANDLE_DART_SLOT0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "built-in", 0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 1);
 
     g_free(nodename);
+    g_free(unit);
 }
 
 static void create_pcie_bridge(const XnuMachineState *vms, int id)
 {
     char *nodename = g_strdup_printf("/arm-io/pcie/pci-bridge%d", id);
+    int i;
 
     qemu_fdt_add_subnode(vms->fdt, nodename);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "msi-vector-base", 0);
@@ -1212,7 +1203,9 @@ static void create_pcie_bridge(const XnuMachineState *vms, int id)
     qemu_fdt_setprop(vms->fdt, nodename, "built-in", NULL, 0);
     qemu_fdt_setprop_string(vms->fdt, nodename, "AAPL,unit-string", "00000000");
 
-    if (1) create_pcie_dev1(vms);
+    for (i = 0; i < 8; i++) {
+        create_pcie_dev(vms, id, i);
+    }
     g_free(nodename);
 }
 
@@ -1304,7 +1297,7 @@ static void create_pcie(XnuMachineState *vms)
     qemu_fdt_setprop_cells(vms->fdt, nodename, "dev-range", 0, 0xff);
     qemu_fdt_setprop_cells(vms->fdt, nodename, "bus-range", 0, nr_pcie_buses - 1);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "lane-cfg", 0);
-    qemu_fdt_setprop_u64(vms->fdt, nodename, "msi-address", 0xfffff000);
+    qemu_fdt_setprop_u64(vms->fdt, nodename, "msi-address", vms->memmap[VIRT_AIC].base + 0xc000);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "msi-vector-offset", 0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "pci-aer-correctable", 0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "pci-aer-uncorrectable", 1);

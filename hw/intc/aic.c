@@ -9,6 +9,7 @@
 
 #define TYPE_AIC          "aic"
 #define AIC_MAX_IRQS      64
+#define AIC_MAX_MSI       0x100
 
 typedef struct AICState {
     /* Private */
@@ -17,6 +18,8 @@ typedef struct AICState {
     /* Public */
     qemu_irq irq;
     MemoryRegion iomem;
+
+    DECLARE_BITMAP(msi_pending, AIC_MAX_MSI);
 } AICState;
 
 OBJECT_DECLARE_SIMPLE_TYPE(AICState, AIC)
@@ -86,12 +89,19 @@ static void aic_update(AICState *s)
 {
     bool set = false;
 
+    /* MSI pending? Fire IRQ! */
+    set = set || !bitmap_empty(s->msi_pending, AIC_MAX_MSI);
+
     qemu_set_irq(s->irq, set);
 }
 
 static void aic_set_irq(void *opaque, int irq, int level)
 {
     AICState *s = opaque;
+
+if (level) {
+printf("XXX %s:%d irq=%d level=%d\n", __func__, __LINE__, irq, level); 
+}
 
     (void)s;
     (void)irq;
@@ -101,18 +111,25 @@ static void aic_set_irq(void *opaque, int irq, int level)
 static uint64_t aic_read(void *opaque, hwaddr offset, unsigned size)
 {
     AICState *s = opaque;
-    uint32_t res = 0;
+    uint64_t res = 0;
 
     (void)s;
     switch (offset) {
     case kAICAicCap0:
         res = AIC_MAX_IRQS | 0x1f0000; /* 32 CPUs */
         break;
+    case kAICIack:
+        if (!bitmap_empty(s->msi_pending, AIC_MAX_MSI)) {
+            uint64_t irq = find_first_bit(s->msi_pending, AIC_MAX_MSI);
+            res = (kAICIackVecTypeExtInt << 16) | irq;
+            clear_bit(irq, s->msi_pending);
+        }
+        break;
     default:
         printf("%s: Bad offset %"HWADDR_PRIx"\n", __func__, offset);
-        return 0;
     }
 
+    printf("%s: read(%"HWADDR_PRIx") = %"PRIx64"\n", __func__, offset, res);
     return res;
 }
 
@@ -121,11 +138,19 @@ static void aic_write(void *opaque, hwaddr offset, uint64_t val,
 {
     AICState *s = opaque;
 
+    printf("%s: write(%"HWADDR_PRIx ", %"PRIx64")\n", __func__, offset, val);
+
     switch (offset) {
+    case 0xc000: /* MSI window */
+        if (val < AIC_MAX_MSI) {
+            set_bit(val, s->msi_pending);
+        }
+        break;
     default:
         printf("%s: Bad offset %"HWADDR_PRIx"\n", __func__, offset);
-        return;
+        break;
     }
+
     aic_update(s);
 }
 
@@ -146,7 +171,7 @@ static void aic_init(Object *obj)
     AICState *s = AIC(obj);
 
     memory_region_init_io(&s->iomem, obj, &aic_ops, s, TYPE_AIC,
-                          0xc000);
+                          0xd000);
     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->iomem);
 
     qdev_init_gpio_in(DEVICE(s), aic_set_irq, AIC_MAX_IRQS);

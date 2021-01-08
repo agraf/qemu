@@ -38,7 +38,13 @@ static inline PCIDevice *pcie_dev_find_by_mmcfg_addr(PCIBus *s,
 
     /* device ports */
     if (PCIE_MMCFG_BUS(mmcfg_addr) && !PCIE_MMCFG_DEVFN(mmcfg_addr))
-        devfn = PCIE_MMCFG_BUS(mmcfg_addr) << 3;
+        devfn = PCI_DEVFN(PCIE_MMCFG_BUS(mmcfg_addr), 0);
+
+#if 0
+printf("XXX treating %x:%x.%x as %x:%x.%x\n",
+    PCIE_MMCFG_BUS(mmcfg_addr), PCI_SLOT(PCIE_MMCFG_DEVFN(mmcfg_addr)), PCI_FUNC(PCIE_MMCFG_DEVFN(mmcfg_addr)),
+    bus, PCI_SLOT(devfn), PCI_FUNC(devfn));
+#endif
 
     return pci_find_device(s, bus, devfn);
 }
