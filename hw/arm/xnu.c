@@ -49,6 +49,7 @@
 #include "sysemu/sysemu.h"
 #include "sysemu/tpm.h"
 #include "sysemu/kvm.h"
+#include "sysemu/reset.h"
 #include "hw/loader.h"
 #include "exec/address-spaces.h"
 #include "qemu/bitops.h"
@@ -148,6 +149,7 @@ struct XnuMachineState {
     int fdt_size;
     hwaddr highest_gpa;
     DeviceState *aic;
+    DeviceState *apcie;
 
     uint64_t unknown1;
     uint64_t unknown2;
@@ -1162,8 +1164,8 @@ static void create_dart(const XnuMachineState *vms)
 
 static void create_pcie_dev(const XnuMachineState *vms, int bridge, int devid)
 {
-    char *nodename = g_strdup_printf("/arm-io/pcie/pci-bridge%d/dev%d", bridge, devid);
-    char *unit = g_strdup_printf("%08X", devid);
+    char *nodename = g_strdup_printf("/arm-io/pcie/pci-bridge%d/dev%d-%d", bridge, bridge, devid);
+    char *unit = g_strdup_printf("%08X", devid << 16);
 
     qemu_fdt_add_subnode(vms->fdt, nodename);
     qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "pcie-device");
@@ -1181,7 +1183,7 @@ static void create_pcie_dev(const XnuMachineState *vms, int bridge, int devid)
 static void create_pcie_bridge(const XnuMachineState *vms, int id)
 {
     char *nodename = g_strdup_printf("/arm-io/pcie/pci-bridge%d", id);
-    int i;
+    char *unit = g_strdup_printf("%X", id << 16);
 
     qemu_fdt_add_subnode(vms->fdt, nodename);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "msi-vector-base", 0);
@@ -1201,11 +1203,9 @@ static void create_pcie_bridge(const XnuMachineState *vms, int id)
     qemu_fdt_setprop(vms->fdt, nodename, "manual-enable", NULL, 0);
     qemu_fdt_setprop(vms->fdt, nodename, "manual-enable-s2r", NULL, 0);
     qemu_fdt_setprop(vms->fdt, nodename, "built-in", NULL, 0);
-    qemu_fdt_setprop_string(vms->fdt, nodename, "AAPL,unit-string", "00000000");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "AAPL,unit-string", unit);
 
-    for (i = 0; i < 8; i++) {
-        create_pcie_dev(vms, id, i);
-    }
+    g_free(unit);
     g_free(nodename);
 }
 
@@ -1231,7 +1231,7 @@ static void create_pcie(XnuMachineState *vms)
     int i, ecam_id;
     PCIHostState *pci;
 
-    dev = qdev_new("apcie");
+    vms->apcie = dev = qdev_new("apcie");
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
 
     ecam_id = VIRT_PCIE_ECAM;
@@ -1335,14 +1335,57 @@ static void create_pcie(XnuMachineState *vms)
                                  1, FDT_PCI_RANGE_MMIO, 2, base_mmio,
                                  2, base_mmio - arm_io, 2, size_mmio);
 
-    create_pcie_bridge(vms, 0);
-#if 0
-    /* XXX these show up as buses */
-    create_pcie_bridge(vms, 1);
-    create_pcie_bridge(vms, 2);
-#endif
+    for (i = 0; i < 3; i++) {
+        int j;
+
+        create_pcie_bridge(vms, i);
+
+        for (j = 0; j < 8; j++) {
+            create_pcie_dev(vms, i, j);
+        }
+    }
     create_dart(vms);
 }
+
+/* We need to populate the secondary bus information manually */
+static void apcie_enumerate_bridge(PCIBus *bus, PCIDevice *pdev,
+                                   void *opaque)
+{
+    unsigned int *bus_no = opaque;
+    PCIBus *sec_bus = NULL;
+
+    if ((pci_default_read_config(pdev, PCI_HEADER_TYPE, 1) !=
+         PCI_HEADER_TYPE_BRIDGE)) {
+        return;
+    }
+
+    (*bus_no)++;
+    pci_default_write_config(pdev, PCI_PRIMARY_BUS, pci_dev_bus_num(pdev), 1);
+    pci_default_write_config(pdev, PCI_SECONDARY_BUS, *bus_no, 1);
+    pci_default_write_config(pdev, PCI_SUBORDINATE_BUS, *bus_no, 1);
+
+    sec_bus = pci_bridge_get_sec_bus(PCI_BRIDGE(pdev));
+    if (!sec_bus) {
+        return;
+    }
+
+    pci_for_each_device(sec_bus, pci_bus_num(sec_bus),
+                        apcie_enumerate_bridge, bus_no);
+    pci_default_write_config(pdev, PCI_SUBORDINATE_BUS, *bus_no, 1);
+}
+
+static void apcie_enumerate(void *opaque)
+{
+    XnuMachineState *vms = opaque;
+    PCIBus *bus = PCI_HOST_BRIDGE(vms->apcie)->bus;
+    unsigned int bus_no = 0;
+
+    pci_for_each_device(bus, pci_bus_num(bus),
+                        apcie_enumerate_bridge,
+                        &bus_no);
+
+}
+
 
 static void *machvirt_dtb(const struct arm_boot_info *binfo, int *fdt_size)
 {
@@ -1366,6 +1409,7 @@ void xnu_machine_done(Notifier *notifier, void *data)
     if (arm_load_dtb(info->dtb_start, info, info->dtb_limit, as, ms) < 0) {
         exit(1);
     }
+    qemu_register_reset(apcie_enumerate, vms);
 }
 
 static uint64_t virt_cpu_mp_affinity(XnuMachineState *vms, int idx)

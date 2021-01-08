@@ -146,18 +146,33 @@ static const VMStateDescription vmstate_gpex_root = {
     .version_id = 1,
     .minimum_version_id = 1,
     .fields = (VMStateField[]) {
-        VMSTATE_PCI_DEVICE(parent_obj, GPEXRootState),
+//        VMSTATE_PCI_DEVICE(parent_obj, GPEXRootState),
         VMSTATE_END_OF_LIST()
     }
 };
 
+static void gpex_root_port_realize(DeviceState *dev, Error **errp)
+{
+    PCIERootPortClass *rpc = PCIE_ROOT_PORT_GET_CLASS(dev);
+    Error *local_err = NULL;
+    PCIDevice *pci_dev = PCI_DEVICE(dev);
+
+    pci_dev->cap_present |= QEMU_PCI_CAP_EXPRESS;
+    rpc->parent_realize(dev, &local_err);
+    if (local_err) {
+        error_propagate(errp, local_err);
+        return;
+    }
+}
+
 static void gpex_root_class_init(ObjectClass *klass, void *data)
 {
+    PCIERootPortClass *rpc = PCIE_ROOT_PORT_CLASS(klass);
     PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     set_bit(DEVICE_CATEGORY_BRIDGE, dc->categories);
-    dc->desc = "QEMU generic PCIe host bridge";
+    dc->desc = "QEMU generic PCIe Root Port";
     dc->vmsd = &vmstate_gpex_root;
     k->vendor_id = PCI_VENDOR_ID_REDHAT;
     k->device_id = PCI_DEVICE_ID_REDHAT_PCIE_HOST;
@@ -168,11 +183,17 @@ static void gpex_root_class_init(ObjectClass *klass, void *data)
      * host-facing part, which can't be device_add'ed, yet.
      */
     dc->user_creatable = false;
+
+    rpc->exp_offset = 0x48;
+    rpc->aer_offset = 0x100;
+
+    device_class_set_parent_realize(dc, gpex_root_port_realize,
+                                    &rpc->parent_realize);
 }
 
 static const TypeInfo gpex_root_info = {
     .name = TYPE_GPEX_ROOT_DEVICE,
-    .parent = TYPE_PCI_DEVICE,
+    .parent = TYPE_PCIE_ROOT_PORT,
     .instance_size = sizeof(GPEXRootState),
     .class_init = gpex_root_class_init,
     .interfaces = (InterfaceInfo[]) {
