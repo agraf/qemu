@@ -84,6 +84,8 @@
 #define PHANDLE_DART		0x43
 #define PHANDLE_DART_SLOT0	0x44
 
+#define XNUFB_VRAM_SIZE 0x01000000
+
 #define NUM_GICV2M_SPIS       64
 #define NUM_VIRTIO_TRANSPORTS 32
 #define NUM_SMMU_IRQS          4
@@ -110,6 +112,7 @@ enum {
     VIRT_AIC,
     VIRT_AIC_TIMEBASE,
     VIRT_CPUPERIPHS,
+    VIRT_FB,
     VIRT_UART,
     VIRT_RTC,
     VIRT_FW_CFG,
@@ -150,6 +153,8 @@ struct XnuMachineState {
     hwaddr highest_gpa;
     DeviceState *aic;
     DeviceState *apcie;
+    MemoryRegion mem_vram;
+    QemuConsole *con;
 
     uint64_t unknown1;
     uint64_t unknown2;
@@ -300,7 +305,7 @@ OBJECT_DECLARE_TYPE(XnuMachineState, XnuMachineClass, XNU_MACHINE)
  * to accommodate guests using 64K pages.
  */
 static const MemMapEntry base_memmap[] = {
-    [VIRT_ARM_IO] =             { 0x01000000, 0x3f000000 },
+    [VIRT_ARM_IO] =             { 0x01000000, 0x3e000000 },
     [VIRT_AIC] =                { 0x02000000, 0x0000d000 },
     [VIRT_AIC_TIMEBASE] =       { 0x02010000, 0x00001000 },
     [VIRT_MCC] =                { 0x02100000, 0x00400000 },
@@ -312,7 +317,8 @@ static const MemMapEntry base_memmap[] = {
     [VIRT_PCIE] =               { 0x09100000, 0x00400000 },
     [VIRT_PCIE_ECAM] =          { 0x0a000000, 0x01000000 },
     [VIRT_PCIE_MMIO] =          { 0x10000000, 0x10000000 },
-    [VIRT_PCIE_MMIO64] =        { 0x21000000, 0x1f000000 },
+    [VIRT_PCIE_MMIO64] =        { 0x21000000, 0x1e000000 },
+    [VIRT_FB] =                 { 0x3f000000, 0x01000000 },
 //    [VIRT_PCIE_PIO] =           { 0x3eff0000, 0x00010000 },
     /* Actual RAM size depends on initial RAM and device memory settings */
     [VIRT_MEM] =                { GiB, LEGACY_RAMLIMIT_BYTES },
@@ -1455,6 +1461,36 @@ static void virt_set_memmap(XnuMachineState *vms)
     }
 }
 
+static void xnufb_update_display(void *opaque)
+{
+    XnuMachineState *vms = opaque;
+
+    dpy_gfx_update_full(vms->con);
+}
+
+static const GraphicHwOps xnufb_ops = {
+    .gfx_update = xnufb_update_display,
+};
+
+/* hacky fb */
+static void create_fb(XnuMachineState *vms)
+{
+    DisplaySurface *surface;
+    void *vram;
+
+    vms->con = graphic_console_init(NULL, 0, &xnufb_ops, vms);
+    memory_region_init_ram_nomigrate(&vms->mem_vram, OBJECT(vms), "xnufb-vram",
+                                     vms->memmap[VIRT_FB].size, &error_fatal);
+    vram = memory_region_get_ram_ptr(&vms->mem_vram);
+    memory_region_add_subregion(get_system_memory(), vms->memmap[VIRT_FB].base,
+                                &vms->mem_vram);
+
+    surface = qemu_create_displaysurface_from(1280, 1024, PIXMAN_LE_a8r8g8b8,
+                                              1280 * 4, vram);
+    dpy_gfx_replace_surface(vms->con, surface);
+    //qemu_console_resize(vms->con, 1280, 1024);
+}
+
 static void machvirt_init(MachineState *machine)
 {
     XnuMachineState *vms = XNU_MACHINE(machine);
@@ -1536,6 +1572,8 @@ static void machvirt_init(MachineState *machine)
     create_rtc(vms);
 
     create_pcie(vms);
+
+    create_fb(vms);
 
     vms->fw_cfg = create_fw_cfg(vms, &address_space_memory);
     rom_set_fw(vms->fw_cfg);
