@@ -54,7 +54,8 @@ struct hvf_vcpu_state {
     sigset_t unblock_ipi_mask;
 };
 
-void assert_hvf_ok(hv_return_t ret);
+#define assert_hvf_ok(ret) _assert_hvf_ok(ret, __func__, __LINE__)
+void _assert_hvf_ok(hv_return_t ret, const char *file, int line);
 int hvf_get_registers(CPUState *cpu);
 int hvf_put_registers(CPUState *cpu);
 int hvf_arch_init_vcpu(CPUState *cpu);

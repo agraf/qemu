@@ -109,6 +109,28 @@
 #define SYSREG_HID16         SYSREG(3, 0, 2, 15, 15)
 #define SYSREG_CYC_OVRD      SYSREG(3, 5, 0, 15, 5)
 
+#define SYSREG_MAYBE_CPUIDX      SYSREG(3, 4, 6, 15, 10)
+#define SYSREG_PMC0      SYSREG(3, 2, 0, 15, 0) // cycle counter
+#define SYSREG_PMC1      SYSREG(3, 2, 0, 15, 1) // insn counter
+#define SYSREG_PMC2      SYSREG(3, 2, 0, 15, 2)
+#define SYSREG_PMC3      SYSREG(3, 2, 0, 15, 3)
+#define SYSREG_PMC4      SYSREG(3, 2, 0, 15, 4)
+#define SYSREG_PMC5      SYSREG(3, 2, 0, 15, 5)
+#define SYSREG_PMC6      SYSREG(3, 2, 0, 15, 6)
+#define SYSREG_PMC7      SYSREG(3, 2, 0, 15, 7)
+#define SYSREG_PMCR0      SYSREG(3, 1, 0, 15, 0)
+#define SYSREG_PMCR1      SYSREG(3, 1, 0, 15, 1)
+#define SYSREG_PMCR2      SYSREG(3, 1, 0, 15, 2)
+#define SYSREG_PMCR3      SYSREG(3, 1, 0, 15, 3)
+#define SYSREG_PMCR4      SYSREG(3, 1, 0, 15, 4)
+#define SYSREG_CYC_CFG      SYSREG(3, 5, 0, 15, 4)
+#define SYSREG_UNKNOWN7      SYSREG(3, 6, 5, 15, 1)
+#define SYSREG_VMSA_LOCKDOWN_EL1      SYSREG(3, 4, 2, 15, 1)
+#define SYSREG_UNKNOWN_PPL1      SYSREG(3, 6, 0, 15, 8)
+#define SYSREG_UNKNOWN_PPL2      SYSREG(3, 6, 1, 15, 10)
+// +    XNU_CPREG_DEF(tlbi_rvae1is, 1, 0, 8, 2, 1, PL1_RW)
+#define SYSREG_UNKNOWN_PAN1      SYSREG(3, 4, 3, 15, 1)
+
 #define WFX_IS_WFE (1 << 0)
 
 struct hvf_reg_match {
@@ -366,7 +388,7 @@ int hvf_put_registers(CPUState *cpu)
     ret = hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_FPSR, vfp_get_fpsr(env));
     assert_hvf_ok(ret);
 
-    ret = hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_CPSR, (pstate_read(env) /*| PSTATE_SS*/) & ~PSTATE_D);
+    ret = hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_CPSR, pstate_read(env));
     assert_hvf_ok(ret);
 
     write_cpustate_to_list(arm_cpu, false);
@@ -376,6 +398,7 @@ int hvf_put_registers(CPUState *cpu)
         assert_hvf_ok(ret);
     }
 
+#if 0
     hv_vcpu_set_trap_debug_exceptions(cpu->hvf->fd, 1);
 
             uint64_t tmp_pc;
@@ -390,18 +413,19 @@ int hvf_put_registers(CPUState *cpu)
                 val |= PSTATE_SS;
                 hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_CPSR, val);
             }
+#endif
 
 #if 0
     hv_vcpu_get_sys_reg(cpu->hvf->fd, HV_SYS_REG_SPSR_EL1, &val);
     val |= PSTATE_SS;
     hv_vcpu_set_sys_reg(cpu->hvf->fd, HV_SYS_REG_SPSR_EL1, val);
-#endif
 
     val = 1 | (0xf << 5) | (1 << 13);
     hv_vcpu_set_sys_reg(cpu->hvf->fd, HV_SYS_REG_DBGBCR0_EL1, val);
 
     val = 0xfffffe00073483dc;
     hv_vcpu_set_sys_reg(cpu->hvf->fd, HV_SYS_REG_DBGBVR0_EL1, val);
+#endif
 
     return 0;
 }
@@ -667,6 +691,26 @@ static uint64_t hvf_sysreg_read(CPUState *cpu, uint32_t reg)
     case SYSREG_HID14:
     case SYSREG_HID16:
     case SYSREG_CYC_OVRD:
+    case SYSREG_MAYBE_CPUIDX:
+    case SYSREG_PMC0:
+    case SYSREG_PMC1:
+    case SYSREG_PMC2:
+    case SYSREG_PMC3:
+    case SYSREG_PMC4:
+    case SYSREG_PMC5:
+    case SYSREG_PMC6:
+    case SYSREG_PMC7:
+    case SYSREG_PMCR0:
+    case SYSREG_PMCR1:
+    case SYSREG_PMCR2:
+    case SYSREG_PMCR3:
+    case SYSREG_PMCR4:
+    case SYSREG_CYC_CFG:
+    case SYSREG_UNKNOWN7:
+    case SYSREG_VMSA_LOCKDOWN_EL1:
+    case SYSREG_UNKNOWN_PPL1:
+    case SYSREG_UNKNOWN_PPL2:
+    case SYSREG_UNKNOWN_PAN1:
         printf("XNU sysreg read %08x (op0=%d op1=%d op2=%d "
                 "crn=%d crm=%d)\n", reg, (reg >> 20) & 0x3,
                 (reg >> 14) & 0x7, (reg >> 17) & 0x7,

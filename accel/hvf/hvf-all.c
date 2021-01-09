@@ -21,7 +21,7 @@
 bool hvf_allowed;
 HVFState *hvf_state;
 
-void assert_hvf_ok(hv_return_t ret)
+void _assert_hvf_ok(hv_return_t ret, const char *file, int line)
 {
     if (ret == HV_SUCCESS) {
         return;
@@ -35,7 +35,7 @@ void assert_hvf_ok(hv_return_t ret)
         error_report("Error: HV_BUSY");
         break;
     case HV_BAD_ARGUMENT:
-        error_report("Error: HV_BAD_ARGUMENT");
+        error_report("Error: HV_BAD_ARGUMENT at %s:%d", file, line);
         break;
     case HV_NO_RESOURCES:
         error_report("Error: HV_NO_RESOURCES");

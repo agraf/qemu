@@ -106,9 +106,13 @@ static int do_hvf_set_memory(hvf_slot *slot, hv_memory_flags_t flags)
         return 0;
     }
 
+    if (slot->size & 0xfff)
+        return 0;
+
     macslot->present = 1;
     macslot->gpa_start = slot->start;
     macslot->size = slot->size;
+printf("XXX mapping hva=%p to gpa=0x%llx size=0x%llx (flags=%llx)\n", slot->mem, slot->start, slot->size, flags);
     ret = hv_vm_map(slot->mem, slot->start, slot->size, flags);
     assert_hvf_ok(ret);
     return 0;
