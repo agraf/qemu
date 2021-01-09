@@ -1333,6 +1333,21 @@ static void disas_comp_b_imm(DisasContext *s, uint32_t insn)
     rt = extract32(insn, 0, 5);
     addr = s->pc_curr + sextract32(insn, 5, 19) * 4;
 
+    /* XXX super nasty HACK!
+     *
+     * The boot mount needs an xart partition on an embedded NVMe controller.
+     * Instead of implementing one, let's patch the binary to not panic.
+     *
+     * 0x102e570e4:  34000140  cbz      w0, #0x102e5710c
+     */
+
+    if (!op && !rt &&
+        ((s->pc_curr & 0xffffffff00000fff) == 0x1000000e4) &&
+        ((addr & 0xffffffff00000fff) == 0x10000010c)) {
+        TCGv_i64 reg = cpu_reg(s, rt);
+        tcg_gen_movi_i64(reg, 0);
+    }
+
     tcg_cmp = read_cpu_reg(s, rt, sf);
     label_match = gen_new_label();
 
