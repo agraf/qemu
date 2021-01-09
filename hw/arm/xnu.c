@@ -49,6 +49,7 @@
 #include "sysemu/sysemu.h"
 #include "sysemu/tpm.h"
 #include "sysemu/kvm.h"
+#include "sysemu/reset.h"
 #include "hw/loader.h"
 #include "exec/address-spaces.h"
 #include "qemu/bitops.h"
@@ -79,6 +80,12 @@
 #include "qemu/guest-random.h"
 #include "hw/char/serial.h"
 
+#define PHANDLE_AIC		0x42
+#define PHANDLE_DART		0x43
+#define PHANDLE_DART_SLOT0	0x44
+
+#define XNUFB_VRAM_SIZE 0x01000000
+
 #define NUM_GICV2M_SPIS       64
 #define NUM_VIRTIO_TRANSPORTS 32
 #define NUM_SMMU_IRQS          4
@@ -98,73 +105,35 @@
 #define PVTIME_SIZE_PER_CPU 64
 
 enum {
-    VIRT_FLASH,
     VIRT_MEM,
+    VIRT_ARM_IO,
+    VIRT_MCC,
+    VIRT_DART,
+    VIRT_AIC,
+    VIRT_AIC_TIMEBASE,
     VIRT_CPUPERIPHS,
-    VIRT_GIC_DIST,
-    VIRT_GIC_CPU,
-    VIRT_GIC_V2M,
-    VIRT_GIC_HYP,
-    VIRT_GIC_VCPU,
-    VIRT_GIC_ITS,
-    VIRT_GIC_REDIST,
-    VIRT_SMMU,
+    VIRT_FB,
     VIRT_UART,
-    VIRT_MMIO,
     VIRT_RTC,
     VIRT_FW_CFG,
     VIRT_PCIE,
+    VIRT_PCIE_1,
+    VIRT_PCIE_2,
+    VIRT_PCIE_3,
     VIRT_PCIE_MMIO,
+    VIRT_PCIE_MMIO64,
     VIRT_PCIE_PIO,
     VIRT_PCIE_ECAM,
-    VIRT_PLATFORM_BUS,
-    VIRT_GPIO,
-    VIRT_SECURE_UART,
-    VIRT_SECURE_MEM,
-    VIRT_PCDIMM_ACPI,
-    VIRT_ACPI_GED,
-    VIRT_NVDIMM_ACPI,
-    VIRT_PVTIME,
     VIRT_LOWMEMMAP_LAST,
 };
-
-/* indices of IO regions located after the RAM */
-enum {
-    VIRT_HIGH_GIC_REDIST2 =  VIRT_LOWMEMMAP_LAST,
-    VIRT_HIGH_PCIE_ECAM,
-    VIRT_HIGH_PCIE_MMIO,
-};
-typedef enum VirtIOMMUType {
-    VIRT_IOMMU_NONE,
-    VIRT_IOMMU_SMMUV3,
-    VIRT_IOMMU_VIRTIO,
-} VirtIOMMUType;
-
-typedef enum VirtMSIControllerType {
-    VIRT_MSI_CTRL_NONE,
-    VIRT_MSI_CTRL_GICV2M,
-    VIRT_MSI_CTRL_ITS,
-} VirtMSIControllerType;
-
-typedef enum VirtGICType {
-    VIRT_GIC_VERSION_MAX,
-    VIRT_GIC_VERSION_HOST,
-    VIRT_GIC_VERSION_2,
-    VIRT_GIC_VERSION_3,
-    VIRT_GIC_VERSION_NOSEL,
-} VirtGICType;
 
 struct XnuMachineClass {
     MachineClass parent;
     bool disallow_affinity_adjustment;
     bool no_its;
-    bool no_pmu;
     bool claim_edge_triggered_timers;
     bool smbios_old_sys_ver;
     bool no_highmem_ecam;
-    bool no_ged;   /* Machines < 4.2 has no support for ACPI GED device */
-    bool kvm_no_adjvtime;
-    bool no_kvm_steal_time;
     bool acpi_expose_flash;
 };
 
@@ -173,35 +142,19 @@ struct XnuMachineState {
     Notifier machine_done;
     DeviceState *platform_bus_dev;
     FWCfgState *fw_cfg;
-    PFlashCFI01 *flash[2];
-    bool secure;
-    bool highmem;
-    bool highmem_ecam;
-    bool its;
     bool virt;
-    bool ras;
-    bool mte;
-    OnOffAuto acpi;
-    VirtGICType gic_version;
-    VirtIOMMUType iommu;
-    VirtMSIControllerType msi_controller;
-    uint16_t virtio_iommu_bdf;
     struct arm_boot_info bootinfo;
-    MemMapEntry *memmap;
+    const MemMapEntry *memmap;
     char *pciehb_nodename;
     const int *irqmap;
     int smp_cpus;
     void *fdt;
     int fdt_size;
-    uint32_t clock_phandle;
-    uint32_t gic_phandle;
-    uint32_t msi_phandle;
-    uint32_t iommu_phandle;
-    int psci_conduit;
     hwaddr highest_gpa;
-    DeviceState *gic;
-    DeviceState *acpi_dev;
-    Notifier powerdown_notifier;
+    DeviceState *aic;
+    DeviceState *apcie;
+    MemoryRegion mem_vram;
+    QemuConsole *con;
 
     uint64_t unknown1;
     uint64_t unknown2;
@@ -256,11 +209,48 @@ struct XnuMachineState {
     uint64_t vmsa_lockdown_el1;
     uint64_t unknown_ppl1;
     uint64_t unknown_ppl2;
+    uint64_t unknown_ppl3;
     uint64_t tlbi_rvae1is; // really is a sys, not a sysreg
     uint64_t unknown_pan1;
-};
+    uint64_t ipi_rr_local;
+    uint64_t ipi_rr_global;
+    uint64_t ipi_sr;
+    uint64_t ipi_cr;
+    uint64_t aprr0_el1;
+    uint64_t aprr1_el1;
+    uint64_t ktrr_lock_el1;
+    uint64_t ktrr_lower_el1;
+    uint64_t ktrr_upper_el1;
+    uint64_t ktrr_unknown;
+    uint64_t aprr_mask_en_el1;
+    uint64_t aprr_mask_el0;
 
-#define VIRT_ECAM_ID(high) (high ? VIRT_HIGH_PCIE_ECAM : VIRT_PCIE_ECAM)
+    uint64_t upmcr0;
+    uint64_t upmc8;
+    uint64_t upmesr0;
+    uint64_t upmc9;
+    uint64_t upmc10;
+    uint64_t upmecm0;
+    uint64_t upmc11;
+    uint64_t upmecm1;
+    uint64_t upmc12;
+    uint64_t upmpcm;
+    uint64_t upmc13;
+    uint64_t upmsr;
+    uint64_t upmc14;
+    uint64_t upmc0;
+    uint64_t upmc15;
+    uint64_t upmc1;
+    uint64_t upmecm2;
+    uint64_t upmc2;
+    uint64_t upmecm3;
+    uint64_t upmc3;
+    uint64_t upmc4;
+    uint64_t upmesr1;
+    uint64_t upmc5;
+    uint64_t upmc6;
+    uint64_t upmc7;
+};
 
 #define TYPE_XNU_MACHINE   MACHINE_TYPE_NAME("xnu")
 OBJECT_DECLARE_TYPE(XnuMachineState, XnuMachineClass, XNU_MACHINE)
@@ -315,77 +305,35 @@ OBJECT_DECLARE_TYPE(XnuMachineState, XnuMachineClass, XNU_MACHINE)
  * to accommodate guests using 64K pages.
  */
 static const MemMapEntry base_memmap[] = {
-    /* Space up to 0x8000000 is reserved for a boot ROM */
-    [VIRT_FLASH] =              {          0, 0x08000000 },
-    [VIRT_CPUPERIPHS] =         { 0x08000000, 0x00020000 },
-    /* GIC distributor and CPU interfaces sit inside the CPU peripheral space */
-    [VIRT_GIC_DIST] =           { 0x08000000, 0x00010000 },
-    [VIRT_GIC_CPU] =            { 0x08010000, 0x00010000 },
-    [VIRT_GIC_V2M] =            { 0x08020000, 0x00001000 },
-    [VIRT_GIC_HYP] =            { 0x08030000, 0x00010000 },
-    [VIRT_GIC_VCPU] =           { 0x08040000, 0x00010000 },
-    /* The space in between here is reserved for GICv3 CPU/vCPU/HYP */
-    [VIRT_GIC_ITS] =            { 0x08080000, 0x00020000 },
-    /* This redistributor space allows up to 2*64kB*123 CPUs */
-    [VIRT_GIC_REDIST] =         { 0x080A0000, 0x00F60000 },
+    [VIRT_ARM_IO] =             { 0x01000000, 0x3e000000 },
+    [VIRT_AIC] =                { 0x02000000, 0x0000d000 },
+    [VIRT_AIC_TIMEBASE] =       { 0x02010000, 0x00001000 },
+    [VIRT_MCC] =                { 0x02100000, 0x00400000 },
+    [VIRT_CPUPERIPHS] =         { 0x08100000, 0x00020000 },
     [VIRT_UART] =               { 0x09000000, 0x00001000 },
     [VIRT_RTC] =                { 0x09010000, 0x00001000 },
     [VIRT_FW_CFG] =             { 0x09020000, 0x00000018 },
-    [VIRT_GPIO] =               { 0x09030000, 0x00001000 },
-    [VIRT_SECURE_UART] =        { 0x09040000, 0x00001000 },
-    [VIRT_SMMU] =               { 0x09050000, 0x00020000 },
-    [VIRT_PCDIMM_ACPI] =        { 0x09070000, MEMORY_HOTPLUG_IO_LEN },
-    [VIRT_ACPI_GED] =           { 0x09080000, ACPI_GED_EVT_SEL_LEN },
-    [VIRT_NVDIMM_ACPI] =        { 0x09090000, NVDIMM_ACPI_IO_LEN},
-    [VIRT_PVTIME] =             { 0x090a0000, 0x00010000 },
-    [VIRT_MMIO] =               { 0x0a000000, 0x00000200 },
-    /* ...repeating for a total of NUM_VIRTIO_TRANSPORTS, each of that size */
-    [VIRT_PLATFORM_BUS] =       { 0x0c000000, 0x02000000 },
-    [VIRT_SECURE_MEM] =         { 0x0e000000, 0x01000000 },
-    [VIRT_PCIE_MMIO] =          { 0x10000000, 0x2eff0000 },
-    [VIRT_PCIE_PIO] =           { 0x3eff0000, 0x00010000 },
-    [VIRT_PCIE_ECAM] =          { 0x3f000000, 0x01000000 },
+    [VIRT_DART] =               { 0x09030000, 0x00004000 },
+    [VIRT_PCIE] =               { 0x09100000, 0x00400000 },
+    [VIRT_PCIE_ECAM] =          { 0x0a000000, 0x01000000 },
+    [VIRT_PCIE_MMIO] =          { 0x10000000, 0x10000000 },
+    [VIRT_PCIE_MMIO64] =        { 0x21000000, 0x1e000000 },
+    [VIRT_FB] =                 { 0x3f000000, 0x01000000 },
+//    [VIRT_PCIE_PIO] =           { 0x3eff0000, 0x00010000 },
     /* Actual RAM size depends on initial RAM and device memory settings */
     [VIRT_MEM] =                { GiB, LEGACY_RAMLIMIT_BYTES },
-};
-
-/*
- * Highmem IO Regions: This memory map is floating, located after the RAM.
- * Each MemMapEntry base (GPA) will be dynamically computed, depending on the
- * top of the RAM, so that its base get the same alignment as the size,
- * ie. a 512GiB entry will be aligned on a 512GiB boundary. If there is
- * less than 256GiB of RAM, the floating area starts at the 256GiB mark.
- * Note the extended_memmap is sized so that it eventually also includes the
- * base_memmap entries (VIRT_HIGH_GIC_REDIST2 index is greater than the last
- * index of base_memmap).
- */
-static MemMapEntry extended_memmap[] = {
-    /* Additional 64 MB redist region (can contain up to 512 redistributors) */
-    [VIRT_HIGH_GIC_REDIST2] =   { 0x0, 64 * MiB },
-    [VIRT_HIGH_PCIE_ECAM] =     { 0x0, 256 * MiB },
-    /* Second PCIe window */
-    [VIRT_HIGH_PCIE_MMIO] =     { 0x0, 512 * GiB },
 };
 
 static const int a15irqmap[] = {
     [VIRT_UART] = 1,
     [VIRT_RTC] = 2,
-    [VIRT_PCIE] = 3, /* ... to 6 */
-    [VIRT_GPIO] = 7,
-    [VIRT_SECURE_UART] = 8,
-    [VIRT_ACPI_GED] = 9,
-    [VIRT_MMIO] = 16, /* ...to 16 + NUM_VIRTIO_TRANSPORTS - 1 */
-    [VIRT_GIC_V2M] = 48, /* ...to 48 + NUM_GICV2M_SPIS - 1 */
-    [VIRT_SMMU] = 74,    /* ...to 74 + NUM_SMMU_IRQS - 1 */
-    [VIRT_PLATFORM_BUS] = 112, /* ...to 112 + PLATFORM_BUS_NUM_IRQS -1 */
+    [VIRT_PCIE_1] = 3,
+    [VIRT_PCIE_2] = 4,
+    [VIRT_PCIE_3] = 5,
+    [VIRT_DART] = 6,
 };
 
 static const char *valid_cpus[] = {
-    ARM_CPU_TYPE_NAME("cortex-a7"),
-    ARM_CPU_TYPE_NAME("cortex-a15"),
-    ARM_CPU_TYPE_NAME("cortex-a53"),
-    ARM_CPU_TYPE_NAME("cortex-a57"),
-    ARM_CPU_TYPE_NAME("cortex-a72"),
     ARM_CPU_TYPE_NAME("host"),
     ARM_CPU_TYPE_NAME("max"),
 };
@@ -478,6 +426,44 @@ XNU_CPREG_FUNCS(unknown_ppl1)
 XNU_CPREG_FUNCS(unknown_ppl2)
 XNU_CPREG_FUNCS(tlbi_rvae1is)
 XNU_CPREG_FUNCS(unknown_pan1)
+XNU_CPREG_FUNCS(unknown_ppl3)
+XNU_CPREG_FUNCS(ipi_sr)
+XNU_CPREG_FUNCS(ipi_cr)
+XNU_CPREG_FUNCS(ipi_rr_local)
+XNU_CPREG_FUNCS(ipi_rr_global)
+XNU_CPREG_FUNCS(aprr0_el1)
+XNU_CPREG_FUNCS(aprr1_el1)
+XNU_CPREG_FUNCS(ktrr_lock_el1)
+XNU_CPREG_FUNCS(ktrr_lower_el1)
+XNU_CPREG_FUNCS(ktrr_upper_el1)
+XNU_CPREG_FUNCS(ktrr_unknown)
+XNU_CPREG_FUNCS(aprr_mask_en_el1)
+XNU_CPREG_FUNCS(aprr_mask_el0)
+XNU_CPREG_FUNCS(upmcr0)
+XNU_CPREG_FUNCS(upmc8)
+XNU_CPREG_FUNCS(upmesr0)
+XNU_CPREG_FUNCS(upmc9)
+XNU_CPREG_FUNCS(upmc10)
+XNU_CPREG_FUNCS(upmecm0)
+XNU_CPREG_FUNCS(upmc11)
+XNU_CPREG_FUNCS(upmecm1)
+XNU_CPREG_FUNCS(upmc12)
+XNU_CPREG_FUNCS(upmpcm)
+XNU_CPREG_FUNCS(upmc13)
+XNU_CPREG_FUNCS(upmsr)
+XNU_CPREG_FUNCS(upmc14)
+XNU_CPREG_FUNCS(upmc0)
+XNU_CPREG_FUNCS(upmc15)
+XNU_CPREG_FUNCS(upmc1)
+XNU_CPREG_FUNCS(upmecm2)
+XNU_CPREG_FUNCS(upmc2)
+XNU_CPREG_FUNCS(upmecm3)
+XNU_CPREG_FUNCS(upmc3)
+XNU_CPREG_FUNCS(upmc4)
+XNU_CPREG_FUNCS(upmesr1)
+XNU_CPREG_FUNCS(upmc5)
+XNU_CPREG_FUNCS(upmc6)
+XNU_CPREG_FUNCS(upmc7)
 
 static const ARMCPRegInfo reginfo[] = {
     XNU_CPREG_DEF(unknown1, 3, 6, 15, 1, 0, PL1_RW),
@@ -530,11 +516,52 @@ static const ARMCPRegInfo reginfo[] = {
     XNU_CPREG_DEF(pmcr4, 3, 1, 15, 4, 0, PL1_RW),
     XNU_CPREG_DEF(cyc_cfg, 3, 5, 15, 4, 0, PL1_RW),
     XNU_CPREG_DEF(unknown7, 3, 6, 15, 1, 5, PL1_RW),
+    // bit 0x1 locks VBAR, bit 0x4 locks TCR, bit 0x10 locks TTBR1 and bit 0x8000000000000000 locks the M bit of SCTLR
     XNU_CPREG_DEF(vmsa_lockdown_el1, 3, 4, 15, 1, 2, PL1_RW),
     XNU_CPREG_DEF(unknown_ppl1, 3, 6, 15, 8, 0, PL1_RW),
     XNU_CPREG_DEF(unknown_ppl2, 3, 6, 15, 10, 1, PL1_RW),
     XNU_CPREG_DEF(tlbi_rvae1is, 1, 0, 8, 2, 1, PL1_RW),
     XNU_CPREG_DEF(unknown_pan1, 3, 4, 15, 1, 3, PL1_RW),
+    XNU_CPREG_DEF(unknown_ppl3, 3, 6, 15, 3, 0, PL1_RW),
+    XNU_CPREG_DEF(ipi_sr, 3, 5, 15, 1, 1, PL1_RW),
+    XNU_CPREG_DEF(ipi_cr, 3, 5, 15, 3, 1, PL1_RW),
+    XNU_CPREG_DEF(ipi_rr_local, 3, 5, 15, 0, 0, PL1_RW),
+    XNU_CPREG_DEF(ipi_rr_global, 3, 5, 15, 0, 1, PL1_RW),
+    XNU_CPREG_DEF(aprr0_el1, 3, 4, 15, 2, 0, PL1_RW), // 8020
+    XNU_CPREG_DEF(aprr1_el1, 3, 4, 15, 2, 1, PL1_RW), // 8020
+    XNU_CPREG_DEF(ktrr_lock_el1, 3, 4, 15, 2, 2, PL1_RW), // 8020
+    XNU_CPREG_DEF(ktrr_lower_el1, 3, 4, 15, 2, 3, PL1_RW), // 8020
+    XNU_CPREG_DEF(ktrr_upper_el1, 3, 4, 15, 2, 4, PL1_RW), // 8020
+    XNU_CPREG_DEF(ktrr_unknown, 3, 4, 15, 2, 5, PL1_RW), // 8020
+    XNU_CPREG_DEF(aprr_mask_en_el1, 3, 4, 15, 2, 6, PL1_RW), // 8020
+    XNU_CPREG_DEF(aprr_mask_el0, 3, 4, 15, 2, 7, PL1_RW), // 8020
+
+    XNU_CPREG_DEF(upmcr0, 3, 7, 15, 0, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc8, 3, 7, 15, 0, 5, PL1_RW),
+    XNU_CPREG_DEF(upmesr0, 3, 7, 15, 1, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc9, 3, 7, 15, 1, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc10, 3, 7, 15, 2, 5, PL1_RW),
+    XNU_CPREG_DEF(upmecm0, 3, 7, 15, 3, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc11, 3, 7, 15, 3, 5, PL1_RW),
+    XNU_CPREG_DEF(upmecm1, 3, 7, 15, 4, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc12, 3, 7, 15, 4, 5, PL1_RW),
+    XNU_CPREG_DEF(upmpcm, 3, 7, 15, 5, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc13, 3, 7, 15, 5, 5, PL1_RW),
+    XNU_CPREG_DEF(upmsr, 3, 7, 15, 6, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc14, 3, 7, 15, 6, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc0, 3, 7, 15, 7, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc15, 3, 7, 15, 7, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc1, 3, 7, 15, 8, 4, PL1_RW),
+    XNU_CPREG_DEF(upmecm2, 3, 7, 15, 8, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc2, 3, 7, 15, 9, 4, PL1_RW),
+    XNU_CPREG_DEF(upmecm3, 3, 7, 15, 9, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc3, 3, 7, 15, 10, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc4, 3, 7, 15, 11, 4, PL1_RW),
+    XNU_CPREG_DEF(upmesr1, 3, 7, 15, 11, 5, PL1_RW),
+    XNU_CPREG_DEF(upmc5, 3, 7, 15, 12, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc6, 3, 7, 15, 13, 4, PL1_RW),
+    XNU_CPREG_DEF(upmc7, 3, 7, 15, 14, 4, PL1_RW),
+
     REGINFO_SENTINEL,
 };
 
@@ -604,25 +631,161 @@ static void create_xnu_lock_regs(XnuMachineState *vms)
     const char *node = "/chosen/lock-regs";
 
     qemu_fdt_add_subnode(fdt, node);
-//    qemu_fdt_setprop_cell(fdt, node, "plane-count", 0);
-
     create_xnu_amcc(vms);
+}
+
+static void create_xnu_memory_map(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/chosen/memory-map";
+
+    /* XXX This needs to be synchronized with the phys and virt load
+     *     addrs of the boot_args struct */
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop_sized_cells(vms->fdt, node, "TrustCache",
+                                 2, vms->memmap[VIRT_MEM].base + 0x7000000,
+                                 2, 0x4000);
+}
+
+static void create_xnu_sb_hashes(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/chosen/secure-boot-hashes";
+
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop_string(fdt, node, "system-volume-auth-blob", "3EBEC1BD-7208-4BCC-8F5F-89FCFC5");
+}
+
+static void create_xnu_asmb(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/chosen/asmb";
+
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop_u64(fdt, node, "lp-sip0", 0x800);
+    qemu_fdt_setprop_cell(fdt, node, "lp-sip1", 1);
+    qemu_fdt_setprop_cell(fdt, node, "lp-sip2", 1);
+}
+
+static uint8_t nvram_crc(uint8_t *data, uint32_t size)
+{
+    unsigned int i, sum;
+
+    /* Checksum */
+    sum = *data;
+    for (i = 2; i < size; i++) {
+        sum += data[i];
+        sum = (sum + ((sum & 0xff00) >> 8)) & 0xff;
+    }
+
+    return sum;
 }
 
 static void create_xnu_chosen(XnuMachineState *vms)
 {
     void *fdt = vms->fdt;
     const char *node = "/chosen";
+    char boot_manifest_hash[32] = { 1, };
+    struct {
+        uint8_t signature;
+        uint8_t checksum;
+        uint16_t len;
+        char name[12];
+        char data[512];
+    } __attribute__((packed)) nvram[] = {
+        {
+            .signature = 0x5a,
+            .name = "common",
+            .len = cpu_to_le16(sizeof(nvram[0]) / 16),
+            .data = "nonce-seeds=123",
+        }, {
+            .signature = 0x70,
+            .name = "system",
+            .len = cpu_to_le16(sizeof(nvram[0]) / 16),
+            .data = "system=hello",
+        }, {
+            .signature = 0x7f,
+            .name = "wwwwwwwwwwww",
+            .len = cpu_to_le16(sizeof(nvram[0]) / 16),
+            .data = "free"
+        },
+    };
+
+    nvram[0].checksum = nvram_crc((uint8_t *)&nvram[0], sizeof(nvram[0]));
+    nvram[1].checksum = nvram_crc((uint8_t *)&nvram[1], sizeof(nvram[1]));
+    nvram[2].checksum = nvram_crc((uint8_t *)&nvram[2], sizeof(nvram[2]));
 
     qemu_fdt_setprop_u64(fdt, node, "dram-base", vms->memmap[VIRT_MEM].base);
     qemu_fdt_setprop_u64(fdt, node, "dram-size", vms->memmap[VIRT_MEM].size);
+    qemu_fdt_setprop(fdt, node, "boot-manifest-hash", boot_manifest_hash, sizeof(boot_manifest_hash));
+    qemu_fdt_setprop_cell(fdt, node, "mix-n-match-prevention-status", 0);
+    qemu_fdt_setprop_cell(fdt, node, "nvram-total-size", sizeof(nvram));
+    qemu_fdt_setprop(fdt, node, "nvram-proxy-data", nvram, sizeof(nvram));
+    qemu_fdt_setprop_u64(fdt, node, "unique-chip-id", 1);
+    qemu_fdt_setprop_cell(fdt, node, "chip-id", 2);
+    qemu_fdt_setprop_cell(fdt, node, "internal-use-only-unit", 1);
+//    qemu_fdt_setprop_string(fdt, node, "boot-uuid", "3EBEC1BD-7208-4BCC-8F5F-89FCFC5A3960");
+    qemu_fdt_setprop_string(fdt, node, "boot-uuid", "31339EBB-B41E-43F3-81F3-5FEE54864C25");
+    qemu_fdt_setprop_string(fdt, node, "root-snapshot-name", "com.apple.os.update-1CACCA8B9167E48660AF1212F25BE50BEA7E29C025BADFC0801A643798DFE322");
     create_xnu_lock_regs(vms);
+    create_xnu_memory_map(vms);
+    create_xnu_sb_hashes(vms);
+    if (0) create_xnu_asmb(vms);
+}
+
+static void create_xnu_options(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/options";
+
+    /* Will be filled with nvram contents */
+    qemu_fdt_add_subnode(fdt, node);
+}
+
+typedef struct pmap_io_range {
+    uint64_t addr;
+    uint64_t len;
+    #define PMAP_ATTR_WIMG_MASK               0x003F
+    #define PMAP_ATTR_WIMG(x)                 ((x) & PP_ATTR_WIMG_MASK)
+
+    #define PMAP_ATTR_REFERENCED              0x0040
+    #define PMAP_ATTR_MODIFIED                0x0080
+
+    #define PMAP_ATTR_INTERNAL                0x0100
+    #define PMAP_ATTR_REUSABLE                0x0200
+    #define PMAP_ATTR_ALTACCT                 0x0400
+    #define PMAP_ATTR_NOENCRYPT               0x0800
+
+    #define PMAP_ATTR_REFFAULT                0x1000
+    #define PMAP_ATTR_MODFAULT                0x2000
+    #define PMAP_ATTR_MONITOR                 0x4000
+    #define PMAP_ATTR_NO_MONITOR              0x8000
+    #define PMAP_IO_RANGE_STRONG_SYNC         (1UL << 31) // Strong DSB required for pages in this range
+    #define PMAP_IO_RANGE_CARVEOUT            (1UL << 30) // Corresponds to memory carved out by bootloader
+    #define PMAP_IO_RANGE_NEEDS_HIBERNATING   (1UL << 29) // Pages in this range need to be included in the hibernation image
+    uint32_t attr;
+    uint32_t signature; // 4CC
+} __attribute__((packed)) pmap_io_range_t;
+
+static void create_xnu_defaults(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/defaults";
+    pmap_io_range_t ranges[] = {
+        {
+            .addr = vms->memmap[VIRT_DART].base,
+            .len = vms->memmap[VIRT_DART].size,
+            .attr = PMAP_ATTR_MONITOR,
+            .signature = 0x44534944,
+        },
+    };
+
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop(fdt, node, "pmap-io-ranges", ranges, sizeof(ranges));
 }
 
 static void create_fdt(XnuMachineState *vms)
 {
-    MachineState *ms = MACHINE(vms);
-    int nb_numa_nodes = ms->numa_state->num_nodes;
     void *fdt = create_device_tree(&vms->fdt_size);
 
     if (!fdt) {
@@ -633,7 +796,7 @@ static void create_fdt(XnuMachineState *vms)
     vms->fdt = fdt;
 
     /* Header */
-    qemu_fdt_setprop_string(fdt, "/", "compatible", "linux,dummy-virt");
+    qemu_fdt_setprop_string(fdt, "/", "compatible", "AppleARM");
     qemu_fdt_setprop_cell(fdt, "/", "#address-cells", 0x2);
     qemu_fdt_setprop_cell(fdt, "/", "#size-cells", 0x2);
 
@@ -641,164 +804,31 @@ static void create_fdt(XnuMachineState *vms)
     qemu_fdt_add_subnode(fdt, "/chosen");
     create_kaslr_seed(vms, "/chosen");
     create_xnu_chosen(vms);
-
-    if (vms->secure) {
-        qemu_fdt_add_subnode(fdt, "/secure-chosen");
-        create_kaslr_seed(vms, "/secure-chosen");
-    }
-
-    /* Clock node, for the benefit of the UART. The kernel device tree
-     * binding documentation claims the PL011 node clock properties are
-     * optional but in practice if you omit them the kernel refuses to
-     * probe for the device.
-     */
-    vms->clock_phandle = qemu_fdt_alloc_phandle(fdt);
-    qemu_fdt_add_subnode(fdt, "/apb-pclk");
-    qemu_fdt_setprop_string(fdt, "/apb-pclk", "compatible", "fixed-clock");
-    qemu_fdt_setprop_cell(fdt, "/apb-pclk", "#clock-cells", 0x0);
-    qemu_fdt_setprop_cell(fdt, "/apb-pclk", "clock-frequency", 24000000);
-    qemu_fdt_setprop_string(fdt, "/apb-pclk", "clock-output-names",
-                                "clk24mhz");
-    qemu_fdt_setprop_cell(fdt, "/apb-pclk", "phandle", vms->clock_phandle);
-
-    if (nb_numa_nodes > 0 && ms->numa_state->have_numa_distance) {
-        int size = nb_numa_nodes * nb_numa_nodes * 3 * sizeof(uint32_t);
-        uint32_t *matrix = g_malloc0(size);
-        int idx, i, j;
-
-        for (i = 0; i < nb_numa_nodes; i++) {
-            for (j = 0; j < nb_numa_nodes; j++) {
-                idx = (i * nb_numa_nodes + j) * 3;
-                matrix[idx + 0] = cpu_to_be32(i);
-                matrix[idx + 1] = cpu_to_be32(j);
-                matrix[idx + 2] =
-                    cpu_to_be32(ms->numa_state->nodes[i].distance[j]);
-            }
-        }
-
-        qemu_fdt_add_subnode(fdt, "/distance-map");
-        qemu_fdt_setprop_string(fdt, "/distance-map", "compatible",
-                                "numa-distance-map-v1");
-        qemu_fdt_setprop(fdt, "/distance-map", "distance-matrix",
-                         matrix, size);
-        g_free(matrix);
-    }
-}
-
-static void fdt_add_timer_nodes(const XnuMachineState *vms)
-{
-    /* On real hardware these interrupts are level-triggered.
-     * On KVM they were edge-triggered before host kernel version 4.4,
-     * and level-triggered afterwards.
-     * On emulated QEMU they are level-triggered.
-     *
-     * Getting the DTB info about them wrong is awkward for some
-     * guest kernels:
-     *  pre-4.8 ignore the DT and leave the interrupt configured
-     *   with whatever the GIC reset value (or the bootloader) left it at
-     *  4.8 before rc6 honour the incorrect data by programming it back
-     *   into the GIC, causing problems
-     *  4.8rc6 and later ignore the DT and always write "level triggered"
-     *   into the GIC
-     *
-     * For backwards-compatibility, virt-2.8 and earlier will continue
-     * to say these are edge-triggered, but later machines will report
-     * the correct information.
-     */
-    ARMCPU *armcpu;
-    XnuMachineClass *vmc = XNU_MACHINE_GET_CLASS(vms);
-    uint32_t irqflags = GIC_FDT_IRQ_FLAGS_LEVEL_HI;
-
-    if (vmc->claim_edge_triggered_timers) {
-        irqflags = GIC_FDT_IRQ_FLAGS_EDGE_LO_HI;
-    }
-
-    if (vms->gic_version == VIRT_GIC_VERSION_2) {
-        irqflags = deposit32(irqflags, GIC_FDT_IRQ_PPI_CPU_START,
-                             GIC_FDT_IRQ_PPI_CPU_WIDTH,
-                             (1 << vms->smp_cpus) - 1);
-    }
-
-    qemu_fdt_add_subnode(vms->fdt, "/timer");
-
-    armcpu = ARM_CPU(qemu_get_cpu(0));
-    if (arm_feature(&armcpu->env, ARM_FEATURE_V8)) {
-        const char compat[] = "arm,armv8-timer\0arm,armv7-timer";
-        qemu_fdt_setprop(vms->fdt, "/timer", "compatible",
-                         compat, sizeof(compat));
-    } else {
-        qemu_fdt_setprop_string(vms->fdt, "/timer", "compatible",
-                                "arm,armv7-timer");
-    }
-    qemu_fdt_setprop(vms->fdt, "/timer", "always-on", NULL, 0);
-    qemu_fdt_setprop_cells(vms->fdt, "/timer", "interrupts",
-                       GIC_FDT_IRQ_TYPE_PPI, ARCH_TIMER_S_EL1_IRQ, irqflags,
-                       GIC_FDT_IRQ_TYPE_PPI, ARCH_TIMER_NS_EL1_IRQ, irqflags,
-                       GIC_FDT_IRQ_TYPE_PPI, ARCH_TIMER_VIRT_IRQ, irqflags,
-                       GIC_FDT_IRQ_TYPE_PPI, ARCH_TIMER_NS_EL2_IRQ, irqflags);
+    create_xnu_options(vms);
+    create_xnu_defaults(vms);
 }
 
 static void fdt_add_cpu_nodes(const XnuMachineState *vms)
 {
     int cpu;
-    int addr_cells = 1;
-    const MachineState *ms = MACHINE(vms);
-
-    /*
-     * From Documentation/devicetree/bindings/arm/cpus.txt
-     *  On ARM v8 64-bit systems value should be set to 2,
-     *  that corresponds to the MPIDR_EL1 register size.
-     *  If MPIDR_EL1[63:32] value is equal to 0 on all CPUs
-     *  in the system, #address-cells can be set to 1, since
-     *  MPIDR_EL1[63:32] bits are not used for CPUs
-     *  identification.
-     *
-     *  Here we actually don't know whether our system is 32- or 64-bit one.
-     *  The simplest way to go is to examine affinity IDs of all our CPUs. If
-     *  at least one of them has Aff3 populated, we set #address-cells to 2.
-     */
-    for (cpu = 0; cpu < vms->smp_cpus; cpu++) {
-        ARMCPU *armcpu = ARM_CPU(qemu_get_cpu(cpu));
-
-        if (armcpu->mp_affinity & ARM_AFF3_MASK) {
-            addr_cells = 2;
-            break;
-        }
-    }
 
     qemu_fdt_add_subnode(vms->fdt, "/cpus");
-    qemu_fdt_setprop_cell(vms->fdt, "/cpus", "#address-cells", addr_cells);
+    qemu_fdt_setprop_cell(vms->fdt, "/cpus", "#address-cells", 1);
     qemu_fdt_setprop_cell(vms->fdt, "/cpus", "#size-cells", 0x0);
 
     for (cpu = vms->smp_cpus - 1; cpu >= 0; cpu--) {
         char *nodename = g_strdup_printf("/cpus/cpu@%d", cpu);
         ARMCPU *armcpu = ARM_CPU(qemu_get_cpu(cpu));
-        CPUState *cs = CPU(armcpu);
 
         qemu_fdt_add_subnode(vms->fdt, nodename);
         qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "cpu");
         qemu_fdt_setprop_string(vms->fdt, nodename, "compatible",
                                     armcpu->dtb_compatible);
 
-        if (vms->psci_conduit != QEMU_PSCI_CONDUIT_DISABLED
-            && vms->smp_cpus > 1) {
-            qemu_fdt_setprop_string(vms->fdt, nodename,
-                                        "enable-method", "psci");
-        }
+        qemu_fdt_setprop_cell(vms->fdt, nodename, "reg",
+                              armcpu->mp_affinity);
 
-        if (addr_cells == 2) {
-            qemu_fdt_setprop_u64(vms->fdt, nodename, "reg",
-                                 armcpu->mp_affinity);
-        } else {
-            qemu_fdt_setprop_cell(vms->fdt, nodename, "reg",
-                                  armcpu->mp_affinity);
-        }
-
-        if (ms->possible_cpus->cpus[cs->cpu_index].props.has_node_id) {
-            qemu_fdt_setprop_cell(vms->fdt, nodename, "numa-node-id",
-                ms->possible_cpus->cpus[cs->cpu_index].props.node_id);
-        }
-
+        /* Declare CPU0 as boot CPU */
         if (cpu) {
             qemu_fdt_setprop_string(vms->fdt, nodename, "state", "waiting");
         } else {
@@ -807,344 +837,18 @@ static void fdt_add_cpu_nodes(const XnuMachineState *vms)
 
         qemu_fdt_setprop_cell(vms->fdt, nodename, "timebase-frequency", armcpu->gt_cntfrq_hz);
 
+        qemu_fdt_setprop(vms->fdt, nodename, "no-aic-ipi-required", NULL, 0);
+//        qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupts", 0x46); // XXX
+
+        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "cpm-impl-reg",
+                                     2, vms->memmap[VIRT_ARM_IO].base + 0x18000,
+                                     2, 0x10000);
+
+        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "acc-impl-reg",
+                                     2, vms->memmap[VIRT_ARM_IO].base + 0x8000,
+                                     2, 0x50000);
+
         g_free(nodename);
-    }
-}
-
-static void fdt_add_its_gic_node(XnuMachineState *vms)
-{
-    char *nodename;
-
-    vms->msi_phandle = qemu_fdt_alloc_phandle(vms->fdt);
-    nodename = g_strdup_printf("/intc/its@%" PRIx64,
-                               vms->memmap[VIRT_GIC_ITS].base);
-    qemu_fdt_add_subnode(vms->fdt, nodename);
-    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible",
-                            "arm,gic-v3-its");
-    qemu_fdt_setprop(vms->fdt, nodename, "msi-controller", NULL, 0);
-    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                 2, vms->memmap[VIRT_GIC_ITS].base,
-                                 2, vms->memmap[VIRT_GIC_ITS].size);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "phandle", vms->msi_phandle);
-    g_free(nodename);
-}
-
-static void fdt_add_v2m_gic_node(XnuMachineState *vms)
-{
-    char *nodename;
-
-    nodename = g_strdup_printf("/intc/v2m@%" PRIx64,
-                               vms->memmap[VIRT_GIC_V2M].base);
-    vms->msi_phandle = qemu_fdt_alloc_phandle(vms->fdt);
-    qemu_fdt_add_subnode(vms->fdt, nodename);
-    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible",
-                            "arm,gic-v2m-frame");
-    qemu_fdt_setprop(vms->fdt, nodename, "msi-controller", NULL, 0);
-    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                 2, vms->memmap[VIRT_GIC_V2M].base,
-                                 2, vms->memmap[VIRT_GIC_V2M].size);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "phandle", vms->msi_phandle);
-    g_free(nodename);
-}
-
-static int virt_gicv3_redist_region_count(XnuMachineState *vms)
-{
-    return 0;
-}
-
-static bool virt_is_acpi_enabled(XnuMachineState *vms)
-{
-    return false;
-}
-
-static void fdt_add_gic_node(XnuMachineState *vms)
-{
-    char *nodename;
-
-    vms->gic_phandle = qemu_fdt_alloc_phandle(vms->fdt);
-    qemu_fdt_setprop_cell(vms->fdt, "/", "interrupt-parent", vms->gic_phandle);
-
-    nodename = g_strdup_printf("/intc@%" PRIx64,
-                               vms->memmap[VIRT_GIC_DIST].base);
-    qemu_fdt_add_subnode(vms->fdt, nodename);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "#interrupt-cells", 3);
-    qemu_fdt_setprop(vms->fdt, nodename, "interrupt-controller", NULL, 0);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 0x2);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 0x2);
-    qemu_fdt_setprop(vms->fdt, nodename, "ranges", NULL, 0);
-    if (vms->gic_version == VIRT_GIC_VERSION_3) {
-        int nb_redist_regions = virt_gicv3_redist_region_count(vms);
-
-        qemu_fdt_setprop_string(vms->fdt, nodename, "compatible",
-                                "arm,gic-v3");
-
-        qemu_fdt_setprop_cell(vms->fdt, nodename,
-                              "#redistributor-regions", nb_redist_regions);
-
-        if (nb_redist_regions == 1) {
-            qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                         2, vms->memmap[VIRT_GIC_DIST].base,
-                                         2, vms->memmap[VIRT_GIC_DIST].size,
-                                         2, vms->memmap[VIRT_GIC_REDIST].base,
-                                         2, vms->memmap[VIRT_GIC_REDIST].size);
-        } else {
-            qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                 2, vms->memmap[VIRT_GIC_DIST].base,
-                                 2, vms->memmap[VIRT_GIC_DIST].size,
-                                 2, vms->memmap[VIRT_GIC_REDIST].base,
-                                 2, vms->memmap[VIRT_GIC_REDIST].size,
-                                 2, vms->memmap[VIRT_HIGH_GIC_REDIST2].base,
-                                 2, vms->memmap[VIRT_HIGH_GIC_REDIST2].size);
-        }
-
-        if (vms->virt) {
-            qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
-                                   GIC_FDT_IRQ_TYPE_PPI, ARCH_GIC_MAINT_IRQ,
-                                   GIC_FDT_IRQ_FLAGS_LEVEL_HI);
-        }
-    } else {
-        /* 'cortex-a15-gic' means 'GIC v2' */
-        qemu_fdt_setprop_string(vms->fdt, nodename, "compatible",
-                                "arm,cortex-a15-gic");
-        if (!vms->virt) {
-            qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                         2, vms->memmap[VIRT_GIC_DIST].base,
-                                         2, vms->memmap[VIRT_GIC_DIST].size,
-                                         2, vms->memmap[VIRT_GIC_CPU].base,
-                                         2, vms->memmap[VIRT_GIC_CPU].size);
-        } else {
-            qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                         2, vms->memmap[VIRT_GIC_DIST].base,
-                                         2, vms->memmap[VIRT_GIC_DIST].size,
-                                         2, vms->memmap[VIRT_GIC_CPU].base,
-                                         2, vms->memmap[VIRT_GIC_CPU].size,
-                                         2, vms->memmap[VIRT_GIC_HYP].base,
-                                         2, vms->memmap[VIRT_GIC_HYP].size,
-                                         2, vms->memmap[VIRT_GIC_VCPU].base,
-                                         2, vms->memmap[VIRT_GIC_VCPU].size);
-            qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
-                                   GIC_FDT_IRQ_TYPE_PPI, ARCH_GIC_MAINT_IRQ,
-                                   GIC_FDT_IRQ_FLAGS_LEVEL_HI);
-        }
-    }
-
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "phandle", vms->gic_phandle);
-    g_free(nodename);
-}
-
-static void fdt_add_pmu_nodes(const XnuMachineState *vms)
-{
-    ARMCPU *armcpu = ARM_CPU(first_cpu);
-    uint32_t irqflags = GIC_FDT_IRQ_FLAGS_LEVEL_HI;
-
-    if (!arm_feature(&armcpu->env, ARM_FEATURE_PMU)) {
-        assert(!object_property_get_bool(OBJECT(armcpu), "pmu", NULL));
-        return;
-    }
-
-    if (vms->gic_version == VIRT_GIC_VERSION_2) {
-        irqflags = deposit32(irqflags, GIC_FDT_IRQ_PPI_CPU_START,
-                             GIC_FDT_IRQ_PPI_CPU_WIDTH,
-                             (1 << vms->smp_cpus) - 1);
-    }
-
-    qemu_fdt_add_subnode(vms->fdt, "/pmu");
-    if (arm_feature(&armcpu->env, ARM_FEATURE_V8)) {
-        const char compat[] = "arm,armv8-pmuv3";
-        qemu_fdt_setprop(vms->fdt, "/pmu", "compatible",
-                         compat, sizeof(compat));
-        qemu_fdt_setprop_cells(vms->fdt, "/pmu", "interrupts",
-                               GIC_FDT_IRQ_TYPE_PPI, VIRTUAL_PMU_IRQ, irqflags);
-    }
-}
-
-static inline DeviceState *create_acpi_ged(XnuMachineState *vms)
-{
-    DeviceState *dev;
-    MachineState *ms = MACHINE(vms);
-    int irq = vms->irqmap[VIRT_ACPI_GED];
-    uint32_t event = ACPI_GED_PWR_DOWN_EVT;
-
-    if (ms->ram_slots) {
-        event |= ACPI_GED_MEM_HOTPLUG_EVT;
-    }
-
-    if (ms->nvdimms_state->is_enabled) {
-        event |= ACPI_GED_NVDIMM_HOTPLUG_EVT;
-    }
-
-    dev = qdev_new(TYPE_ACPI_GED);
-    qdev_prop_set_uint32(dev, "ged-event", event);
-
-    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, vms->memmap[VIRT_ACPI_GED].base);
-    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 1, vms->memmap[VIRT_PCDIMM_ACPI].base);
-    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, qdev_get_gpio_in(vms->gic, irq));
-
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-
-    return dev;
-}
-
-static void create_its(XnuMachineState *vms)
-{
-    const char *itsclass = its_class_name();
-    DeviceState *dev;
-
-    if (!itsclass) {
-        /* Do nothing if not supported */
-        return;
-    }
-
-    dev = qdev_new(itsclass);
-
-    object_property_set_link(OBJECT(dev), "parent-gicv3", OBJECT(vms->gic),
-                             &error_abort);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, vms->memmap[VIRT_GIC_ITS].base);
-
-    fdt_add_its_gic_node(vms);
-    vms->msi_controller = VIRT_MSI_CTRL_ITS;
-}
-
-static void create_v2m(XnuMachineState *vms)
-{
-    int i;
-    int irq = vms->irqmap[VIRT_GIC_V2M];
-    DeviceState *dev;
-
-    dev = qdev_new("arm-gicv2m");
-    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, vms->memmap[VIRT_GIC_V2M].base);
-    qdev_prop_set_uint32(dev, "base-spi", irq);
-    qdev_prop_set_uint32(dev, "num-spi", NUM_GICV2M_SPIS);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-
-    for (i = 0; i < NUM_GICV2M_SPIS; i++) {
-        sysbus_connect_irq(SYS_BUS_DEVICE(dev), i,
-                           qdev_get_gpio_in(vms->gic, irq + i));
-    }
-
-    fdt_add_v2m_gic_node(vms);
-    vms->msi_controller = VIRT_MSI_CTRL_GICV2M;
-}
-
-static void create_gic(XnuMachineState *vms)
-{
-    MachineState *ms = MACHINE(vms);
-    /* We create a standalone GIC */
-    SysBusDevice *gicbusdev;
-    const char *gictype;
-    int type = vms->gic_version, i;
-    unsigned int smp_cpus = ms->smp.cpus;
-    uint32_t nb_redist_regions = 0;
-
-    gictype = (type == 3) ? gicv3_class_name() : gic_class_name();
-
-    vms->gic = qdev_new(gictype);
-    qdev_prop_set_uint32(vms->gic, "revision", type);
-    qdev_prop_set_uint32(vms->gic, "num-cpu", smp_cpus);
-    /* Note that the num-irq property counts both internal and external
-     * interrupts; there are always 32 of the former (mandated by GIC spec).
-     */
-    qdev_prop_set_uint32(vms->gic, "num-irq", NUM_IRQS + 32);
-    if (!kvm_irqchip_in_kernel()) {
-        qdev_prop_set_bit(vms->gic, "has-security-extensions", vms->secure);
-    }
-
-    if (type == 3) {
-        uint32_t redist0_capacity =
-                    vms->memmap[VIRT_GIC_REDIST].size / GICV3_REDIST_SIZE;
-        uint32_t redist0_count = MIN(smp_cpus, redist0_capacity);
-
-        nb_redist_regions = virt_gicv3_redist_region_count(vms);
-
-        qdev_prop_set_uint32(vms->gic, "len-redist-region-count",
-                             nb_redist_regions);
-        qdev_prop_set_uint32(vms->gic, "redist-region-count[0]", redist0_count);
-
-        if (nb_redist_regions == 2) {
-            uint32_t redist1_capacity =
-                    vms->memmap[VIRT_HIGH_GIC_REDIST2].size / GICV3_REDIST_SIZE;
-
-            qdev_prop_set_uint32(vms->gic, "redist-region-count[1]",
-                MIN(smp_cpus - redist0_count, redist1_capacity));
-        }
-    } else {
-        if (!kvm_irqchip_in_kernel()) {
-            qdev_prop_set_bit(vms->gic, "has-virtualization-extensions",
-                              vms->virt);
-        }
-    }
-    gicbusdev = SYS_BUS_DEVICE(vms->gic);
-    sysbus_realize_and_unref(gicbusdev, &error_fatal);
-    sysbus_mmio_map(gicbusdev, 0, vms->memmap[VIRT_GIC_DIST].base);
-    if (type == 3) {
-        sysbus_mmio_map(gicbusdev, 1, vms->memmap[VIRT_GIC_REDIST].base);
-        if (nb_redist_regions == 2) {
-            sysbus_mmio_map(gicbusdev, 2,
-                            vms->memmap[VIRT_HIGH_GIC_REDIST2].base);
-        }
-    } else {
-        sysbus_mmio_map(gicbusdev, 1, vms->memmap[VIRT_GIC_CPU].base);
-        if (vms->virt) {
-            sysbus_mmio_map(gicbusdev, 2, vms->memmap[VIRT_GIC_HYP].base);
-            sysbus_mmio_map(gicbusdev, 3, vms->memmap[VIRT_GIC_VCPU].base);
-        }
-    }
-
-    /* Wire the outputs from each CPU's generic timer and the GICv3
-     * maintenance interrupt signal to the appropriate GIC PPI inputs,
-     * and the GIC's IRQ/FIQ/VIRQ/VFIQ interrupt outputs to the CPU's inputs.
-     */
-    for (i = 0; i < smp_cpus; i++) {
-        DeviceState *cpudev = DEVICE(qemu_get_cpu(i));
-        int ppibase = NUM_IRQS + i * GIC_INTERNAL + GIC_NR_SGIS;
-        int irq;
-        /* Mapping from the output timer irq lines from the CPU to the
-         * GIC PPI inputs we use for the virt board.
-         */
-        const int timer_irq[] = {
-            [GTIMER_PHYS] = ARCH_TIMER_NS_EL1_IRQ,
-            [GTIMER_VIRT] = ARCH_TIMER_VIRT_IRQ,
-            [GTIMER_HYP]  = ARCH_TIMER_NS_EL2_IRQ,
-            [GTIMER_SEC]  = ARCH_TIMER_S_EL1_IRQ,
-        };
-
-        for (irq = 0; irq < ARRAY_SIZE(timer_irq); irq++) {
-            qdev_connect_gpio_out(cpudev, irq,
-                                  qdev_get_gpio_in(vms->gic,
-                                                   ppibase + timer_irq[irq]));
-        }
-
-        if (type == 3) {
-            qemu_irq irq = qdev_get_gpio_in(vms->gic,
-                                            ppibase + ARCH_GIC_MAINT_IRQ);
-            qdev_connect_gpio_out_named(cpudev, "gicv3-maintenance-interrupt",
-                                        0, irq);
-        } else if (vms->virt) {
-            qemu_irq irq = qdev_get_gpio_in(vms->gic,
-                                            ppibase + ARCH_GIC_MAINT_IRQ);
-            sysbus_connect_irq(gicbusdev, i + 4 * smp_cpus, irq);
-        }
-
-        qdev_connect_gpio_out_named(cpudev, "pmu-interrupt", 0,
-                                    qdev_get_gpio_in(vms->gic, ppibase
-                                                     + VIRTUAL_PMU_IRQ));
-
-        sysbus_connect_irq(gicbusdev, i, qdev_get_gpio_in(cpudev, ARM_CPU_IRQ));
-        sysbus_connect_irq(gicbusdev, i + smp_cpus,
-                           qdev_get_gpio_in(cpudev, ARM_CPU_FIQ));
-        sysbus_connect_irq(gicbusdev, i + 2 * smp_cpus,
-                           qdev_get_gpio_in(cpudev, ARM_CPU_VIRQ));
-        sysbus_connect_irq(gicbusdev, i + 3 * smp_cpus,
-                           qdev_get_gpio_in(cpudev, ARM_CPU_VFIQ));
-    }
-
-    fdt_add_gic_node(vms);
-
-    if (type == 3 && vms->its) {
-        create_its(vms);
-    } else if (type == 2) {
-        create_v2m(vms);
     }
 }
 
@@ -1152,15 +856,13 @@ static void create_uart(const XnuMachineState *vms, int uart,
                         MemoryRegion *mem, Chardev *chr)
 {
     char *nodename;
+    hwaddr arm_io = vms->memmap[VIRT_ARM_IO].base;
     hwaddr base = vms->memmap[uart].base;
     hwaddr size = vms->memmap[uart].size;
     int irq = vms->irqmap[uart];
     const char compat[] = "uart,16550\0ns16550";
-    const char clocknames[] = "uartclk\0apb_pclk";
     DeviceState *dev = qdev_new(TYPE_SERIAL_MM);
     SysBusDevice *s = SYS_BUS_DEVICE(dev);
-
-printf("Spawning uart\n");
 
     qdev_prop_set_uint8(dev, "regshift", 2);
 
@@ -1168,19 +870,13 @@ printf("Spawning uart\n");
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(mem, base,
                                 sysbus_mmio_get_region(s, 0));
-    sysbus_connect_irq(s, 0, qdev_get_gpio_in(vms->gic, irq));
-
-    /* XNU doesn't parse ranges correctly I think, map the region twice */
-    MemoryRegion *serial_alias = g_new0(MemoryRegion, 1);
-    memory_region_init_alias(serial_alias, OBJECT(dev), "serial-alias",
-                             sysbus_mmio_get_region(s, 0), 0, 0x20);
-    memory_region_add_subregion(get_system_memory(), base - 0x8000000, serial_alias);
+    sysbus_connect_irq(s, 0, qdev_get_gpio_in(vms->aic, irq));
 
     /* Also map TX again at 0x20 ... */
     MemoryRegion *tx_alias = g_new0(MemoryRegion, 1);
     memory_region_init_alias(tx_alias, OBJECT(dev), "serial-alias",
                              sysbus_mmio_get_region(s, 0), 0, 0x20);
-    memory_region_add_subregion(get_system_memory(), base - 0x8000000 + 0x20, tx_alias);
+    memory_region_add_subregion(get_system_memory(), base + 0x20, tx_alias);
 
     nodename = g_strdup_printf("/arm-io/uart@%" PRIx64, base);
     qemu_fdt_add_subnode(vms->fdt, nodename);
@@ -1188,36 +884,68 @@ printf("Spawning uart\n");
     qemu_fdt_setprop(vms->fdt, nodename, "compatible",
                          compat, sizeof(compat));
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                     2, base - 0x8000000, 2, size);
-    qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
-                               GIC_FDT_IRQ_TYPE_SPI, irq,
-                               GIC_FDT_IRQ_FLAGS_LEVEL_HI);
-    qemu_fdt_setprop_cells(vms->fdt, nodename, "clocks",
-                               vms->clock_phandle, vms->clock_phandle);
-    qemu_fdt_setprop(vms->fdt, nodename, "clock-names",
-                         clocknames, sizeof(clocknames));
+                                     2, base - arm_io, 2, size);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupt-parent", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupts", irq);
     qemu_fdt_setprop(vms->fdt, nodename, "boot-console", NULL, 0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "reg-shift", 2);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "reg-io-width", 4);
 
-    if (uart == VIRT_UART) {
-        qemu_fdt_setprop_string(vms->fdt, "/chosen", "stdout-path", nodename);
-    } else {
-        /* Mark as not usable by the normal world */
-        qemu_fdt_setprop_string(vms->fdt, nodename, "status", "disabled");
-        qemu_fdt_setprop_string(vms->fdt, nodename, "secure-status", "okay");
-
-        qemu_fdt_setprop_string(vms->fdt, "/secure-chosen", "stdout-path",
-                                nodename);
-    }
+    qemu_fdt_setprop_string(vms->fdt, "/chosen", "stdout-path", nodename);
 
     g_free(nodename);
+}
+
+static void create_aic(XnuMachineState *vms)
+{
+    const char *nodename = "/arm-io/aic";
+    hwaddr arm_io= vms->memmap[VIRT_ARM_IO].base;
+    hwaddr base = vms->memmap[VIRT_AIC].base;
+    hwaddr size = vms->memmap[VIRT_AIC].size;
+
+    vms->aic = sysbus_create_simple("aic", base, NULL);
+    /* XXX SMP */
+    sysbus_connect_irq(SYS_BUS_DEVICE(vms->aic), 0,
+                       qdev_get_gpio_in(DEVICE(qemu_get_cpu(0)), ARM_CPU_IRQ));
+
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "aic,1");
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, base - arm_io, 2, size - 0x1000,
+                                 2, base - arm_io + size - 0x1000, 2, 0x1000);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "AAPL,phandle", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#interrupt-cells", 1);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "aic-version", 2);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#main-cpus", 1);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#shared-timestamps", 16);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "ipid-mask", 0, 0);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "target-destinations", 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "interrupt-controller", "master");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "interrupt-controller");
+}
+
+static void create_aic_tb(XnuMachineState *vms)
+{
+    const char *nodename = "/arm-io/aic-timebase";
+    hwaddr arm_io= vms->memmap[VIRT_ARM_IO].base;
+    hwaddr base = vms->memmap[VIRT_AIC_TIMEBASE].base;
+    hwaddr size = vms->memmap[VIRT_AIC_TIMEBASE].size;
+
+    /* XXX create device */
+
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "aic-timebase");
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, base - arm_io, 2, size);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "timer");
+
+    /* XXX aic-timebase */
 }
 
 static void create_arm_io(const XnuMachineState *vms)
 {
     char *nodename;
-    const char compat[] = "arm-io,t8103\0simple-bus";
+    const char compat[] = "arm-io,t8103\0arm-io,t8020\0simple-bus";
 
     nodename = g_strdup_printf("/arm-io");
     qemu_fdt_add_subnode(vms->fdt, nodename);
@@ -1227,9 +955,61 @@ static void create_arm_io(const XnuMachineState *vms)
     qemu_fdt_setprop_cell(vms->fdt, nodename, "chip-revision", 0x11);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "fuse-revision", 0x0b);
 
-    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ranges", 2, 0x8000000, 2, 0x8000000, 2, 0x10000000 - 0x8000000);
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, vms->memmap[VIRT_ARM_IO].base,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x2000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x4000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x6000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0x8000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0xa000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0xc000,
+                                 2, 0x2000,
+                                 2, vms->memmap[VIRT_ARM_IO].base + 0xe000,
+                                 2, 0x2000);
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ranges",
+                                 2, 0,
+                                 2, vms->memmap[VIRT_ARM_IO].base,
+                                 2, vms->memmap[VIRT_ARM_IO].size);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 0x2);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 0x2);
+
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "acc-impl",
+                                 2, 0x210f00000ULL,
+                                 2, 0x2000,
+                                 2, 0x211f00000ULL,
+                                 2, 0x2000);
+
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "cpm-impl",
+                                 2, 0x210e40000ULL,
+                                 2, 0x8000,
+                                 2, 0x211e40000ULL,
+                                 2, 0x8000);
+
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "usbphy-frequency", 0x1);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "clock-frequencies",
+                           1, 2, 3, 4, 5, 6, 7, 8,
+                           1, 2, 3, 4, 5, 6, 7, 8,
+                           1, 2, 3, 4, 5, 6, 7, 8,
+                           1, 2, 3, 4, 5, 6, 7, 8,
+                           1, 2, 3, 4, 5, 6, 7, 8,
+                           1, 2, 3, 4, 5, 6, 7, 8);
+
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "clock-frequencies-nclk",
+                           3, 3, 3, 3, 3, 3, 3, 3,
+                           3, 3, 3, 3, 3, 3, 3, 3,
+                           3, 3, 3, 3, 3, 3, 3, 3,
+                           3, 3, 3, 3, 3, 3, 3, 3,
+                           3, 3, 3, 3, 3, 3, 3, 3,
+                           3, 3, 3, 3, 3, 3, 3, 3);
+
+    qemu_fdt_setprop(vms->fdt, nodename, "no-clock-gate", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "no-power-gate", NULL, 0);
 
     g_free(nodename);
 }
@@ -1239,288 +1019,30 @@ static void create_rtc(const XnuMachineState *vms)
     char *nodename;
     hwaddr base = vms->memmap[VIRT_RTC].base;
     hwaddr size = vms->memmap[VIRT_RTC].size;
-    int irq = vms->irqmap[VIRT_RTC];
+//    int irq = vms->irqmap[VIRT_RTC];
     const char compat[] = "arm,pl031\0arm,primecell";
 
-    sysbus_create_simple("pl031", base, qdev_get_gpio_in(vms->gic, irq));
+//    sysbus_create_simple("pl031", base, qdev_get_gpio_in(vms->gic, irq));
 
     nodename = g_strdup_printf("/pl031@%" PRIx64, base);
     qemu_fdt_add_subnode(vms->fdt, nodename);
     qemu_fdt_setprop(vms->fdt, nodename, "compatible", compat, sizeof(compat));
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
                                  2, base, 2, size);
+#if 0
     qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
                            GIC_FDT_IRQ_TYPE_SPI, irq,
                            GIC_FDT_IRQ_FLAGS_LEVEL_HI);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "clocks", vms->clock_phandle);
-    qemu_fdt_setprop_string(vms->fdt, nodename, "clock-names", "apb_pclk");
+#endif
     g_free(nodename);
-}
-
-static DeviceState *gpio_key_dev;
-static void virt_powerdown_req(Notifier *n, void *opaque)
-{
-    XnuMachineState *s = container_of(n, XnuMachineState, powerdown_notifier);
-
-    if (s->acpi_dev) {
-        acpi_send_event(s->acpi_dev, ACPI_POWER_DOWN_STATUS);
-    } else {
-        /* use gpio Pin 3 for power button event */
-        qemu_set_irq(qdev_get_gpio_in(gpio_key_dev, 0), 1);
-    }
-}
-
-static void create_gpio(const XnuMachineState *vms)
-{
-    char *nodename;
-    DeviceState *pl061_dev;
-    hwaddr base = vms->memmap[VIRT_GPIO].base;
-    hwaddr size = vms->memmap[VIRT_GPIO].size;
-    int irq = vms->irqmap[VIRT_GPIO];
-    const char compat[] = "arm,pl061\0arm,primecell";
-
-    pl061_dev = sysbus_create_simple("pl061", base,
-                                     qdev_get_gpio_in(vms->gic, irq));
-
-    uint32_t phandle = qemu_fdt_alloc_phandle(vms->fdt);
-    nodename = g_strdup_printf("/pl061@%" PRIx64, base);
-    qemu_fdt_add_subnode(vms->fdt, nodename);
-    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                 2, base, 2, size);
-    qemu_fdt_setprop(vms->fdt, nodename, "compatible", compat, sizeof(compat));
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "#gpio-cells", 2);
-    qemu_fdt_setprop(vms->fdt, nodename, "gpio-controller", NULL, 0);
-    qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
-                           GIC_FDT_IRQ_TYPE_SPI, irq,
-                           GIC_FDT_IRQ_FLAGS_LEVEL_HI);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "clocks", vms->clock_phandle);
-    qemu_fdt_setprop_string(vms->fdt, nodename, "clock-names", "apb_pclk");
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "phandle", phandle);
-
-    gpio_key_dev = sysbus_create_simple("gpio-key", -1,
-                                        qdev_get_gpio_in(pl061_dev, 3));
-    qemu_fdt_add_subnode(vms->fdt, "/gpio-keys");
-    qemu_fdt_setprop_string(vms->fdt, "/gpio-keys", "compatible", "gpio-keys");
-    qemu_fdt_setprop_cell(vms->fdt, "/gpio-keys", "#size-cells", 0);
-    qemu_fdt_setprop_cell(vms->fdt, "/gpio-keys", "#address-cells", 1);
-
-    qemu_fdt_add_subnode(vms->fdt, "/gpio-keys/poweroff");
-    qemu_fdt_setprop_string(vms->fdt, "/gpio-keys/poweroff",
-                            "label", "GPIO Key Poweroff");
-    qemu_fdt_setprop_cell(vms->fdt, "/gpio-keys/poweroff", "linux,code",
-                          KEY_POWER);
-    qemu_fdt_setprop_cells(vms->fdt, "/gpio-keys/poweroff",
-                           "gpios", phandle, 3, 0);
-    g_free(nodename);
-}
-
-static void create_virtio_devices(const XnuMachineState *vms)
-{
-    int i;
-    hwaddr size = vms->memmap[VIRT_MMIO].size;
-
-    /* We create the transports in forwards order. Since qbus_realize()
-     * prepends (not appends) new child buses, the incrementing loop below will
-     * create a list of virtio-mmio buses with decreasing base addresses.
-     *
-     * When a -device option is processed from the command line,
-     * qbus_find_recursive() picks the next free virtio-mmio bus in forwards
-     * order. The upshot is that -device options in increasing command line
-     * order are mapped to virtio-mmio buses with decreasing base addresses.
-     *
-     * When this code was originally written, that arrangement ensured that the
-     * guest Linux kernel would give the lowest "name" (/dev/vda, eth0, etc) to
-     * the first -device on the command line. (The end-to-end order is a
-     * function of this loop, qbus_realize(), qbus_find_recursive(), and the
-     * guest kernel's name-to-address assignment strategy.)
-     *
-     * Meanwhile, the kernel's traversal seems to have been reversed; see eg.
-     * the message, if not necessarily the code, of commit 70161ff336.
-     * Therefore the loop now establishes the inverse of the original intent.
-     *
-     * Unfortunately, we can't counteract the kernel change by reversing the
-     * loop; it would break existing command lines.
-     *
-     * In any case, the kernel makes no guarantee about the stability of
-     * enumeration order of virtio devices (as demonstrated by it changing
-     * between kernel versions). For reliable and stable identification
-     * of disks users must use UUIDs or similar mechanisms.
-     */
-    for (i = 0; i < NUM_VIRTIO_TRANSPORTS; i++) {
-        int irq = vms->irqmap[VIRT_MMIO] + i;
-        hwaddr base = vms->memmap[VIRT_MMIO].base + i * size;
-
-        sysbus_create_simple("virtio-mmio", base,
-                             qdev_get_gpio_in(vms->gic, irq));
-    }
-
-    /* We add dtb nodes in reverse order so that they appear in the finished
-     * device tree lowest address first.
-     *
-     * Note that this mapping is independent of the loop above. The previous
-     * loop influences virtio device to virtio transport assignment, whereas
-     * this loop controls how virtio transports are laid out in the dtb.
-     */
-    for (i = NUM_VIRTIO_TRANSPORTS - 1; i >= 0; i--) {
-        char *nodename;
-        int irq = vms->irqmap[VIRT_MMIO] + i;
-        hwaddr base = vms->memmap[VIRT_MMIO].base + i * size;
-
-        nodename = g_strdup_printf("/virtio_mmio@%" PRIx64, base);
-        qemu_fdt_add_subnode(vms->fdt, nodename);
-        qemu_fdt_setprop_string(vms->fdt, nodename,
-                                "compatible", "virtio,mmio");
-        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                     2, base, 2, size);
-        qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
-                               GIC_FDT_IRQ_TYPE_SPI, irq,
-                               GIC_FDT_IRQ_FLAGS_EDGE_LO_HI);
-        qemu_fdt_setprop(vms->fdt, nodename, "dma-coherent", NULL, 0);
-        g_free(nodename);
-    }
-}
-
-#define VIRT_FLASH_SECTOR_SIZE (256 * KiB)
-
-static PFlashCFI01 *virt_flash_create1(XnuMachineState *vms,
-                                        const char *name,
-                                        const char *alias_prop_name)
-{
-    /*
-     * Create a single flash device.  We use the same parameters as
-     * the flash devices on the Versatile Express board.
-     */
-    DeviceState *dev = qdev_new(TYPE_PFLASH_CFI01);
-
-    qdev_prop_set_uint64(dev, "sector-length", VIRT_FLASH_SECTOR_SIZE);
-    qdev_prop_set_uint8(dev, "width", 4);
-    qdev_prop_set_uint8(dev, "device-width", 2);
-    qdev_prop_set_bit(dev, "big-endian", false);
-    qdev_prop_set_uint16(dev, "id0", 0x89);
-    qdev_prop_set_uint16(dev, "id1", 0x18);
-    qdev_prop_set_uint16(dev, "id2", 0x00);
-    qdev_prop_set_uint16(dev, "id3", 0x00);
-    qdev_prop_set_string(dev, "name", name);
-    object_property_add_child(OBJECT(vms), name, OBJECT(dev));
-    object_property_add_alias(OBJECT(vms), alias_prop_name,
-                              OBJECT(dev), "drive");
-    return PFLASH_CFI01(dev);
-}
-
-static void virt_flash_create(XnuMachineState *vms)
-{
-    vms->flash[0] = virt_flash_create1(vms, "virt.flash0", "pflash0");
-    vms->flash[1] = virt_flash_create1(vms, "virt.flash1", "pflash1");
-}
-
-static void virt_flash_map1(PFlashCFI01 *flash,
-                            hwaddr base, hwaddr size,
-                            MemoryRegion *sysmem)
-{
-    DeviceState *dev = DEVICE(flash);
-
-    assert(QEMU_IS_ALIGNED(size, VIRT_FLASH_SECTOR_SIZE));
-    assert(size / VIRT_FLASH_SECTOR_SIZE <= UINT32_MAX);
-    qdev_prop_set_uint32(dev, "num-blocks", size / VIRT_FLASH_SECTOR_SIZE);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-
-    memory_region_add_subregion(sysmem, base,
-                                sysbus_mmio_get_region(SYS_BUS_DEVICE(dev),
-                                                       0));
-}
-
-static void virt_flash_map(XnuMachineState *vms,
-                           MemoryRegion *sysmem,
-                           MemoryRegion *secure_sysmem)
-{
-    /*
-     * Map two flash devices to fill the VIRT_FLASH space in the memmap.
-     * sysmem is the system memory space. secure_sysmem is the secure view
-     * of the system, and the first flash device should be made visible only
-     * there. The second flash device is visible to both secure and nonsecure.
-     * If sysmem == secure_sysmem this means there is no separate Secure
-     * address space and both flash devices are generally visible.
-     */
-    hwaddr flashsize = vms->memmap[VIRT_FLASH].size / 2;
-    hwaddr flashbase = vms->memmap[VIRT_FLASH].base;
-
-    virt_flash_map1(vms->flash[0], flashbase, flashsize,
-                    secure_sysmem);
-    virt_flash_map1(vms->flash[1], flashbase + flashsize, flashsize,
-                    sysmem);
-}
-
-static void virt_flash_fdt(XnuMachineState *vms,
-                           MemoryRegion *sysmem,
-                           MemoryRegion *secure_sysmem)
-{
-    hwaddr flashsize = vms->memmap[VIRT_FLASH].size / 2;
-    hwaddr flashbase = vms->memmap[VIRT_FLASH].base;
-    char *nodename;
-
-    if (sysmem == secure_sysmem) {
-        /* Report both flash devices as a single node in the DT */
-        nodename = g_strdup_printf("/flash@%" PRIx64, flashbase);
-        qemu_fdt_add_subnode(vms->fdt, nodename);
-        qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "cfi-flash");
-        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                     2, flashbase, 2, flashsize,
-                                     2, flashbase + flashsize, 2, flashsize);
-        qemu_fdt_setprop_cell(vms->fdt, nodename, "bank-width", 4);
-        g_free(nodename);
-    } else {
-        /*
-         * Report the devices as separate nodes so we can mark one as
-         * only visible to the secure world.
-         */
-        nodename = g_strdup_printf("/secflash@%" PRIx64, flashbase);
-        qemu_fdt_add_subnode(vms->fdt, nodename);
-        qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "cfi-flash");
-        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                     2, flashbase, 2, flashsize);
-        qemu_fdt_setprop_cell(vms->fdt, nodename, "bank-width", 4);
-        qemu_fdt_setprop_string(vms->fdt, nodename, "status", "disabled");
-        qemu_fdt_setprop_string(vms->fdt, nodename, "secure-status", "okay");
-        g_free(nodename);
-
-        nodename = g_strdup_printf("/flash@%" PRIx64, flashbase);
-        qemu_fdt_add_subnode(vms->fdt, nodename);
-        qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "cfi-flash");
-        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                     2, flashbase + flashsize, 2, flashsize);
-        qemu_fdt_setprop_cell(vms->fdt, nodename, "bank-width", 4);
-        g_free(nodename);
-    }
 }
 
 static bool virt_firmware_init(XnuMachineState *vms,
-                               MemoryRegion *sysmem,
-                               MemoryRegion *secure_sysmem)
+                               MemoryRegion *sysmem)
 {
-    int i;
-    BlockBackend *pflash_blk0;
-
-    /* Map legacy -drive if=pflash to machine properties */
-    for (i = 0; i < ARRAY_SIZE(vms->flash); i++) {
-        pflash_cfi01_legacy_drive(vms->flash[i],
-                                  drive_get(IF_PFLASH, 0, i));
-    }
-
-    virt_flash_map(vms, sysmem, secure_sysmem);
-
-    pflash_blk0 = pflash_cfi01_get_blk(vms->flash[0]);
-
     if (bios_name) {
         char *fname;
-        MemoryRegion *mr;
         int image_size;
-
-        if (pflash_blk0) {
-            error_report("The contents of the first flash device may be "
-                         "specified with -bios or with -drive if=pflash... "
-                         "but you cannot use both options at once");
-            exit(1);
-        }
 
         /* Fall back to -bios */
 
@@ -1529,8 +1051,9 @@ static bool virt_firmware_init(XnuMachineState *vms,
             error_report("Could not find ROM image '%s'", bios_name);
             exit(1);
         }
-        mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(vms->flash[0]), 0);
-        image_size = load_image_mr(fname, mr);
+        image_size = load_image_targphys(fname, vms->memmap[VIRT_MEM].base + (4 * MiB),
+                                         vms->memmap[VIRT_MEM].size);
+printf("Loaded %d bytes of BIOS\n", image_size);
         g_free(fname);
         if (image_size < 0) {
             error_report("Could not load ROM image '%s'", bios_name);
@@ -1538,7 +1061,7 @@ static bool virt_firmware_init(XnuMachineState *vms,
         }
     }
 
-    return pflash_blk0 || bios_name;
+    return !!bios_name;
 }
 
 static FWCfgState *create_fw_cfg(const XnuMachineState *vms, AddressSpace *as)
@@ -1563,6 +1086,7 @@ static FWCfgState *create_fw_cfg(const XnuMachineState *vms, AddressSpace *as)
     return fw_cfg;
 }
 
+#if 0
 static void create_pcie_irq_map(const XnuMachineState *vms,
                                 uint32_t gic_phandle,
                                 int first_irq, const char *nodename)
@@ -1598,92 +1122,110 @@ static void create_pcie_irq_map(const XnuMachineState *vms,
                            0x1800, 0, 0, /* devfn (PCI_SLOT(3)) */
                            0x7           /* PCI irq */);
 }
+#endif
 
-static void create_smmu(const XnuMachineState *vms,
-                        PCIBus *bus)
+static void create_dart(const XnuMachineState *vms)
 {
-    char *node;
-    const char compat[] = "arm,smmu-v3";
-    int irq =  vms->irqmap[VIRT_SMMU];
-    int i;
-    hwaddr base = vms->memmap[VIRT_SMMU].base;
-    hwaddr size = vms->memmap[VIRT_SMMU].size;
-    const char irq_names[] = "eventq\0priq\0cmdq-sync\0gerror";
+    char *nodename = g_strdup_printf("/arm-io/dart-apcie0");
+    hwaddr arm_io = vms->memmap[VIRT_ARM_IO].base;
+    hwaddr base = vms->memmap[VIRT_DART].base;
+    hwaddr size = vms->memmap[VIRT_DART].size;
     DeviceState *dev;
 
-    if (vms->iommu != VIRT_IOMMU_SMMUV3 || !vms->iommu_phandle) {
-        return;
-    }
+    dev = sysbus_create_simple("dart", base, NULL);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                       qdev_get_gpio_in(vms->aic, a15irqmap[VIRT_DART]));
 
-    dev = qdev_new("arm-smmuv3");
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "dart,t8020");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "dart");
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "AAPL,phandle", PHANDLE_DART);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "vm-base", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "vm-size", 0x10000000);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "error-reflector", 0, 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "page-size", 0x1000);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupt-parent", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupts", a15irqmap[VIRT_DART]);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "instance", 0x44415254, 0x54524144, 0x0);
+    qemu_fdt_setprop_u64(vms->fdt, nodename, "vm-offset", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "diag-config", 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "tlb-invalid-refetch", NULL, 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "dart-options", 0x17);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "manual-availability", 1);
 
-    object_property_set_link(OBJECT(dev), "primary-bus", OBJECT(bus),
-                             &error_abort);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, base);
-    for (i = 0; i < NUM_SMMU_IRQS; i++) {
-        sysbus_connect_irq(SYS_BUS_DEVICE(dev), i,
-                           qdev_get_gpio_in(vms->gic, irq + i));
-    }
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, base - arm_io, 2, size);
 
-    node = g_strdup_printf("/smmuv3@%" PRIx64, base);
-    qemu_fdt_add_subnode(vms->fdt, node);
-    qemu_fdt_setprop(vms->fdt, node, "compatible", compat, sizeof(compat));
-    qemu_fdt_setprop_sized_cells(vms->fdt, node, "reg", 2, base, 2, size);
+    g_free(nodename);
 
-    qemu_fdt_setprop_cells(vms->fdt, node, "interrupts",
-            GIC_FDT_IRQ_TYPE_SPI, irq    , GIC_FDT_IRQ_FLAGS_EDGE_LO_HI,
-            GIC_FDT_IRQ_TYPE_SPI, irq + 1, GIC_FDT_IRQ_FLAGS_EDGE_LO_HI,
-            GIC_FDT_IRQ_TYPE_SPI, irq + 2, GIC_FDT_IRQ_FLAGS_EDGE_LO_HI,
-            GIC_FDT_IRQ_TYPE_SPI, irq + 3, GIC_FDT_IRQ_FLAGS_EDGE_LO_HI);
+    nodename = g_strdup_printf("/arm-io/dart-apcie0/slot0");
 
-    qemu_fdt_setprop(vms->fdt, node, "interrupt-names", irq_names,
-                     sizeof(irq_names));
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "AAPL,phandle", PHANDLE_DART_SLOT0);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "dart-mapper");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "iommu-wrapper");
 
-    qemu_fdt_setprop_cell(vms->fdt, node, "clocks", vms->clock_phandle);
-    qemu_fdt_setprop_string(vms->fdt, node, "clock-names", "apb_pclk");
-    qemu_fdt_setprop(vms->fdt, node, "dma-coherent", NULL, 0);
-
-    qemu_fdt_setprop_cell(vms->fdt, node, "#iommu-cells", 1);
-
-    qemu_fdt_setprop_cell(vms->fdt, node, "phandle", vms->iommu_phandle);
-    g_free(node);
+    g_free(nodename);
 }
 
-static void create_virtio_iommu_dt_bindings(XnuMachineState *vms)
+static void create_pcie_dev(const XnuMachineState *vms, int bridge, int devid)
 {
-    const char compat[] = "virtio,pci-iommu";
-    uint16_t bdf = vms->virtio_iommu_bdf;
-    char *node;
+    char *nodename = g_strdup_printf("/arm-io/pcie/pci-bridge%d/dev%d-%d", bridge, bridge, devid);
+    char *unit = g_strdup_printf("%08X", devid << 16);
 
-    vms->iommu_phandle = qemu_fdt_alloc_phandle(vms->fdt);
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "pcie-device");
+//    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "pci1b36,10");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "AAPL,unit-string", unit);
+//    qemu_fdt_setprop_cell(vms->fdt, nodename, "iommu-parent", PHANDLE_DART_SLOT0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "built-in", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 1);
 
-    node = g_strdup_printf("%s/virtio_iommu@%d", vms->pciehb_nodename, bdf);
-    qemu_fdt_add_subnode(vms->fdt, node);
-    qemu_fdt_setprop(vms->fdt, node, "compatible", compat, sizeof(compat));
-    qemu_fdt_setprop_sized_cells(vms->fdt, node, "reg",
-                                 1, bdf << 8, 1, 0, 1, 0,
-                                 1, 0, 1, 0);
+    g_free(nodename);
+    g_free(unit);
+}
 
-    qemu_fdt_setprop_cell(vms->fdt, node, "#iommu-cells", 1);
-    qemu_fdt_setprop_cell(vms->fdt, node, "phandle", vms->iommu_phandle);
-    g_free(node);
+static void create_pcie_bridge(const XnuMachineState *vms, int id)
+{
+    char *nodename = g_strdup_printf("/arm-io/pcie/pci-bridge%d", id);
+    char *unit = g_strdup_printf("%X", id << 16);
 
-    qemu_fdt_setprop_cells(vms->fdt, vms->pciehb_nodename, "iommu-map",
-                           0x0, vms->iommu_phandle, 0x0, bdf,
-                           bdf + 1, vms->iommu_phandle, bdf + 1, 0xffff - bdf);
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "msi-vector-base", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "apcie-port", id);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#msi-vectors", 8);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "t-refclk-to-perst", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "default-apcie-options", 0x80f00001);
+//    qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 1);
+//    qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 0);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-perst", PHANDLE_AIC, 0, 0, 0);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-clkreq", PHANDLE_AIC, 0, 0, 0);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-dart_force_active", PHANDLE_DART, 0x46616374);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-dart_request_sid", PHANDLE_DART, 0x53526571);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-dart_release_sid", PHANDLE_DART, 0x5352656c);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-dart_self", PHANDLE_DART, 0x53656c66);
+    qemu_fdt_setprop(vms->fdt, nodename, "no-refclk-gating", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "manual-enable", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "manual-enable-s2r", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "built-in", NULL, 0);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "AAPL,unit-string", unit);
+
+    g_free(unit);
+    g_free(nodename);
 }
 
 static void create_pcie(XnuMachineState *vms)
 {
+    hwaddr arm_io = vms->memmap[VIRT_ARM_IO].base;
     hwaddr base_mmio = vms->memmap[VIRT_PCIE_MMIO].base;
     hwaddr size_mmio = vms->memmap[VIRT_PCIE_MMIO].size;
-    hwaddr base_mmio_high = vms->memmap[VIRT_HIGH_PCIE_MMIO].base;
-    hwaddr size_mmio_high = vms->memmap[VIRT_HIGH_PCIE_MMIO].size;
+    hwaddr base_mmio64 = vms->memmap[VIRT_PCIE_MMIO64].base;
+    hwaddr size_mmio64 = vms->memmap[VIRT_PCIE_MMIO64].size;
     hwaddr base_pio = vms->memmap[VIRT_PCIE_PIO].base;
-    hwaddr size_pio = vms->memmap[VIRT_PCIE_PIO].size;
+//    hwaddr size_pio = vms->memmap[VIRT_PCIE_PIO].size;
+    hwaddr base_pcie = vms->memmap[VIRT_PCIE].base;
     hwaddr base_ecam, size_ecam;
-    hwaddr base = base_mmio;
     int nr_pcie_buses;
     int irq = vms->irqmap[VIRT_PCIE];
     MemoryRegion *mmio_alias;
@@ -1695,10 +1237,10 @@ static void create_pcie(XnuMachineState *vms)
     int i, ecam_id;
     PCIHostState *pci;
 
-    dev = qdev_new(TYPE_GPEX_HOST);
+    vms->apcie = dev = qdev_new("apcie");
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
 
-    ecam_id = VIRT_ECAM_ID(vms->highmem_ecam);
+    ecam_id = VIRT_PCIE_ECAM;
     base_ecam = vms->memmap[ecam_id].base;
     size_ecam = vms->memmap[ecam_id].size;
     nr_pcie_buses = size_ecam / PCIE_MMCFG_SIZE_MIN;
@@ -1720,22 +1262,17 @@ static void create_pcie(XnuMachineState *vms)
                              mmio_reg, base_mmio, size_mmio);
     memory_region_add_subregion(get_system_memory(), base_mmio, mmio_alias);
 
-    if (vms->highmem) {
-        /* Map high MMIO space */
-        MemoryRegion *high_mmio_alias = g_new0(MemoryRegion, 1);
-
-        memory_region_init_alias(high_mmio_alias, OBJECT(dev), "pcie-mmio-high",
-                                 mmio_reg, base_mmio_high, size_mmio_high);
-        memory_region_add_subregion(get_system_memory(), base_mmio_high,
-                                    high_mmio_alias);
-    }
-
     /* Map IO port space */
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 2, base_pio);
 
+    /* Map APCIE registers */
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 3, base_pcie);
+
     for (i = 0; i < GPEX_NUM_IRQS; i++) {
+#if 0
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), i,
-                           qdev_get_gpio_in(vms->gic, irq + i));
+                           qdev_get_gpio_in(vms->aic, irq + i));
+#endif
         gpex_set_irq_num(GPEX_HOST(dev), i, irq + i);
     }
 
@@ -1752,122 +1289,109 @@ static void create_pcie(XnuMachineState *vms)
         }
     }
 
-    nodename = vms->pciehb_nodename = g_strdup_printf("/pcie@%" PRIx64, base);
+    nodename = vms->pciehb_nodename = g_strdup_printf("/arm-io/pcie");
     qemu_fdt_add_subnode(vms->fdt, nodename);
     qemu_fdt_setprop_string(vms->fdt, nodename,
-                            "compatible", "pci-host-ecam-generic");
+                            "compatible", "apcie,t8103");
     qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "pci");
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 3);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 2);
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "linux,pci-domain", 0);
-    qemu_fdt_setprop_cells(vms->fdt, nodename, "bus-range", 0,
-                           nr_pcie_buses - 1);
-    qemu_fdt_setprop(vms->fdt, nodename, "dma-coherent", NULL, 0);
-
-    if (vms->msi_phandle) {
-        qemu_fdt_setprop_cells(vms->fdt, nodename, "msi-parent",
-                               vms->msi_phandle);
-    }
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#msi-vectors", 32);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupt-parent", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "msi-parent-controller", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#ports", 3);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "dev-range", 0, 0xff);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "bus-range", 0, nr_pcie_buses - 1);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "lane-cfg", 0);
+    qemu_fdt_setprop_u64(vms->fdt, nodename, "msi-address", vms->memmap[VIRT_AIC].base + 0xc000);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "msi-vector-offset", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "pci-aer-correctable", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "pci-aer-uncorrectable", 1);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
+                           a15irqmap[VIRT_PCIE_1], a15irqmap[VIRT_PCIE_2], a15irqmap[VIRT_PCIE_3]);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "clock-gates", 0, 0, 0);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "link-state-power", 0, 0, 0, 0);
 
     qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
-                                 2, base_ecam, 2, size_ecam);
+                                 2, base_ecam - arm_io, 2, size_ecam,
+                                 2, base_pcie - arm_io, 2, 0x40000,
+                                 2, base_pcie - arm_io + 0x40000, 2, 0x90000,
+                                 2, base_pcie - arm_io + 0xd0000, 2, 0x20000,
+                                 2, base_pcie - arm_io + 0xf0000, 2, 0x4000,
+                                 2, base_pcie - arm_io + 0xf4000, 2, 0x1000,
+                                 /* port0 */
+                                 2, base_pcie - arm_io + 0x100000, 2, 0x8000,
+                                 2, base_pcie - arm_io + 0x108000, 2, 0x1000,
+                                 2, base_pcie - arm_io + 0x109000, 2, 0x4000,
+                                 2, base_pcie - arm_io + 0x10d000, 2, 0x16610,
+                                 /* port1 */
+                                 2, base_pcie - arm_io + 0x200000, 2, 0x8000,
+                                 2, base_pcie - arm_io + 0x208000, 2, 0x1000,
+                                 2, base_pcie - arm_io + 0x209000, 2, 0x4000,
+                                 2, base_pcie - arm_io + 0x20d000, 2, 0x6000,
+                                 /* port2 */
+                                 2, base_pcie - arm_io + 0x300000, 2, 0x8000,
+                                 2, base_pcie - arm_io + 0x308000, 2, 0x1000,
+                                 2, base_pcie - arm_io + 0x309000, 2, 0x4000,
+                                 2, base_pcie - arm_io + 0x30d000, 2, 0x6000);
 
-    if (vms->highmem) {
-        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ranges",
-                                     1, FDT_PCI_RANGE_IOPORT, 2, 0,
-                                     2, base_pio, 2, size_pio,
-                                     1, FDT_PCI_RANGE_MMIO, 2, base_mmio,
-                                     2, base_mmio, 2, size_mmio,
-                                     1, FDT_PCI_RANGE_MMIO_64BIT,
-                                     2, base_mmio_high,
-                                     2, base_mmio_high, 2, size_mmio_high);
-    } else {
-        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ranges",
-                                     1, FDT_PCI_RANGE_IOPORT, 2, 0,
-                                     2, base_pio, 2, size_pio,
-                                     1, FDT_PCI_RANGE_MMIO, 2, base_mmio,
-                                     2, base_mmio, 2, size_mmio);
-    }
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ranges",
+                                 1, FDT_PCI_RANGE_RELOCATABLE | FDT_PCI_RANGE_MMIO_64BIT, 2, base_mmio64,
+                                 2, base_mmio64 - arm_io, 2, size_mmio64,
+                                 1, FDT_PCI_RANGE_MMIO, 2, base_mmio,
+                                 2, base_mmio - arm_io, 2, size_mmio);
 
-    qemu_fdt_setprop_cell(vms->fdt, nodename, "#interrupt-cells", 1);
-    create_pcie_irq_map(vms, vms->gic_phandle, irq, nodename);
+    for (i = 0; i < 3; i++) {
+        int j;
 
-    if (vms->iommu) {
-        vms->iommu_phandle = qemu_fdt_alloc_phandle(vms->fdt);
+        create_pcie_bridge(vms, i);
 
-        switch (vms->iommu) {
-        case VIRT_IOMMU_SMMUV3:
-            create_smmu(vms, pci->bus);
-            qemu_fdt_setprop_cells(vms->fdt, nodename, "iommu-map",
-                                   0x0, vms->iommu_phandle, 0x0, 0x10000);
-            break;
-        default:
-            g_assert_not_reached();
+        for (j = 0; j < 8; j++) {
+            create_pcie_dev(vms, i, j);
         }
     }
+    create_dart(vms);
 }
 
-static void create_platform_bus(XnuMachineState *vms)
+/* We need to populate the secondary bus information manually */
+static void apcie_enumerate_bridge(PCIBus *bus, PCIDevice *pdev,
+                                   void *opaque)
 {
-    DeviceState *dev;
-    SysBusDevice *s;
-    int i;
-    MemoryRegion *sysmem = get_system_memory();
+    unsigned int *bus_no = opaque;
+    PCIBus *sec_bus = NULL;
 
-    dev = qdev_new(TYPE_PLATFORM_BUS_DEVICE);
-    dev->id = TYPE_PLATFORM_BUS_DEVICE;
-    qdev_prop_set_uint32(dev, "num_irqs", PLATFORM_BUS_NUM_IRQS);
-    qdev_prop_set_uint32(dev, "mmio_size", vms->memmap[VIRT_PLATFORM_BUS].size);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-    vms->platform_bus_dev = dev;
-
-    s = SYS_BUS_DEVICE(dev);
-    for (i = 0; i < PLATFORM_BUS_NUM_IRQS; i++) {
-        int irq = vms->irqmap[VIRT_PLATFORM_BUS] + i;
-        sysbus_connect_irq(s, i, qdev_get_gpio_in(vms->gic, irq));
+    if ((pci_default_read_config(pdev, PCI_HEADER_TYPE, 1) !=
+         PCI_HEADER_TYPE_BRIDGE)) {
+        return;
     }
 
-    memory_region_add_subregion(sysmem,
-                                vms->memmap[VIRT_PLATFORM_BUS].base,
-                                sysbus_mmio_get_region(s, 0));
-}
+    (*bus_no)++;
+    pci_default_write_config(pdev, PCI_PRIMARY_BUS, pci_dev_bus_num(pdev), 1);
+    pci_default_write_config(pdev, PCI_SECONDARY_BUS, *bus_no, 1);
+    pci_default_write_config(pdev, PCI_SUBORDINATE_BUS, *bus_no, 1);
 
-static void create_tag_ram(MemoryRegion *tag_sysmem,
-                           hwaddr base, hwaddr size,
-                           const char *name)
-{
-    MemoryRegion *tagram = g_new(MemoryRegion, 1);
-
-    memory_region_init_ram(tagram, NULL, name, size / 32, &error_fatal);
-    memory_region_add_subregion(tag_sysmem, base / 32, tagram);
-}
-
-static void create_secure_ram(XnuMachineState *vms,
-                              MemoryRegion *secure_sysmem,
-                              MemoryRegion *secure_tag_sysmem)
-{
-    MemoryRegion *secram = g_new(MemoryRegion, 1);
-    char *nodename;
-    hwaddr base = vms->memmap[VIRT_SECURE_MEM].base;
-    hwaddr size = vms->memmap[VIRT_SECURE_MEM].size;
-
-    memory_region_init_ram(secram, NULL, "virt.secure-ram", size,
-                           &error_fatal);
-    memory_region_add_subregion(secure_sysmem, base, secram);
-
-    nodename = g_strdup_printf("/secram@%" PRIx64, base);
-    qemu_fdt_add_subnode(vms->fdt, nodename);
-    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "memory");
-    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg", 2, base, 2, size);
-    qemu_fdt_setprop_string(vms->fdt, nodename, "status", "disabled");
-    qemu_fdt_setprop_string(vms->fdt, nodename, "secure-status", "okay");
-
-    if (secure_tag_sysmem) {
-        create_tag_ram(secure_tag_sysmem, base, size, "mach-virt.secure-tag");
+    sec_bus = pci_bridge_get_sec_bus(PCI_BRIDGE(pdev));
+    if (!sec_bus) {
+        return;
     }
 
-    g_free(nodename);
+    pci_for_each_device(sec_bus, pci_bus_num(sec_bus),
+                        apcie_enumerate_bridge, bus_no);
+    pci_default_write_config(pdev, PCI_SUBORDINATE_BUS, *bus_no, 1);
 }
+
+static void apcie_enumerate(void *opaque)
+{
+    XnuMachineState *vms = opaque;
+    PCIBus *bus = PCI_HOST_BRIDGE(vms->apcie)->bus;
+    unsigned int bus_no = 0;
+
+    pci_for_each_device(bus, pci_bus_num(bus),
+                        apcie_enumerate_bridge,
+                        &bus_no);
+
+}
+
 
 static void *machvirt_dtb(const struct arm_boot_info *binfo, int *fdt_size)
 {
@@ -1876,33 +1400,6 @@ static void *machvirt_dtb(const struct arm_boot_info *binfo, int *fdt_size)
 
     *fdt_size = board->fdt_size;
     return board->fdt;
-}
-
-static void virt_build_smbios(XnuMachineState *vms)
-{
-    MachineClass *mc = MACHINE_GET_CLASS(vms);
-    XnuMachineClass *vmc = XNU_MACHINE_GET_CLASS(vms);
-    uint8_t *smbios_tables, *smbios_anchor;
-    size_t smbios_tables_len, smbios_anchor_len;
-    const char *product = "QEMU Virtual Machine";
-
-    if (kvm_enabled()) {
-        product = "KVM Virtual Machine";
-    }
-
-    smbios_set_defaults("QEMU", product,
-                        vmc->smbios_old_sys_ver ? "1.0" : mc->name, false,
-                        true, SMBIOS_ENTRY_POINT_30);
-
-    smbios_get_tables(MACHINE(vms), NULL, 0, &smbios_tables, &smbios_tables_len,
-                      &smbios_anchor, &smbios_anchor_len);
-
-    if (smbios_anchor) {
-        fw_cfg_add_file(vms->fw_cfg, "etc/smbios/smbios-tables",
-                        smbios_tables, smbios_tables_len);
-        fw_cfg_add_file(vms->fw_cfg, "etc/smbios/smbios-anchor",
-                        smbios_anchor, smbios_anchor_len);
-    }
 }
 
 static
@@ -1915,46 +1412,15 @@ void xnu_machine_done(Notifier *notifier, void *data)
     struct arm_boot_info *info = &vms->bootinfo;
     AddressSpace *as = arm_boot_address_space(cpu, info);
 
-    /*
-     * If the user provided a dtb, we assume the dynamic sysbus nodes
-     * already are integrated there. This corresponds to a use case where
-     * the dynamic sysbus nodes are complex and their generation is not yet
-     * supported. In that case the user can take charge of the guest dt
-     * while qemu takes charge of the qom stuff.
-     */
-    if (info->dtb_filename == NULL) {
-        platform_bus_add_all_fdt_nodes(vms->fdt, "/intc",
-                                       vms->memmap[VIRT_PLATFORM_BUS].base,
-                                       vms->memmap[VIRT_PLATFORM_BUS].size,
-                                       vms->irqmap[VIRT_PLATFORM_BUS]);
-    }
     if (arm_load_dtb(info->dtb_start, info, info->dtb_limit, as, ms) < 0) {
         exit(1);
     }
-
-    virt_build_smbios(vms);
+    qemu_register_reset(apcie_enumerate, vms);
 }
 
 static uint64_t virt_cpu_mp_affinity(XnuMachineState *vms, int idx)
 {
     uint8_t clustersz = ARM_DEFAULT_CPUS_PER_CLUSTER;
-    XnuMachineClass *vmc = XNU_MACHINE_GET_CLASS(vms);
-
-    if (!vmc->disallow_affinity_adjustment) {
-        /* Adjust MPIDR like 64-bit KVM hosts, which incorporate the
-         * GIC's target-list limitations. 32-bit KVM hosts currently
-         * always create clusters of 4 CPUs, but that is expected to
-         * change when they gain support for gicv3. When KVM is enabled
-         * it will override the changes we make here, therefore our
-         * purposes are to make TCG consistent (with 64-bit KVM hosts)
-         * and to improve SGI efficiency.
-         */
-        if (vms->gic_version == VIRT_GIC_VERSION_3) {
-            clustersz = GICV3_TARGETLIST_BITS;
-        } else {
-            clustersz = GIC_TARGETLIST_BITS;
-        }
-    }
     return arm_cpu_mp_affinity(idx, clustersz);
 }
 
@@ -1962,19 +1428,8 @@ static void virt_set_memmap(XnuMachineState *vms)
 {
     MachineState *ms = MACHINE(vms);
     hwaddr base, device_memory_base, device_memory_size;
-    int i;
 
-    vms->memmap = extended_memmap;
-
-    for (i = 0; i < ARRAY_SIZE(base_memmap); i++) {
-        vms->memmap[i] = base_memmap[i];
-    }
-
-    if (ms->ram_slots > ACPI_MAX_RAM_SLOTS) {
-        error_report("unsupported number of memory slots: %"PRIu64,
-                     ms->ram_slots);
-        exit(EXIT_FAILURE);
-    }
+    vms->memmap = base_memmap;
 
     /*
      * We compute the base of the high IO region depending on the
@@ -1997,14 +1452,6 @@ static void virt_set_memmap(XnuMachineState *vms)
         base = vms->memmap[VIRT_MEM].base + LEGACY_RAMLIMIT_BYTES;
     }
 
-    for (i = VIRT_LOWMEMMAP_LAST; i < ARRAY_SIZE(extended_memmap); i++) {
-        hwaddr size = extended_memmap[i].size;
-
-        base = ROUND_UP(base, size);
-        vms->memmap[i].base = base;
-        vms->memmap[i].size = size;
-        base += size;
-    }
     vms->highest_gpa = base - 1;
     if (device_memory_size > 0) {
         ms->device_memory = g_malloc0(sizeof(*ms->device_memory));
@@ -2014,277 +1461,57 @@ static void virt_set_memmap(XnuMachineState *vms)
     }
 }
 
-/*
- * finalize_gic_version - Determines the final gic_version
- * according to the gic-version property
- *
- * Default GIC type is v2
- */
-static void finalize_gic_version(XnuMachineState *vms)
+static void xnufb_update_display(void *opaque)
 {
-    unsigned int max_cpus = MACHINE(vms)->smp.max_cpus;
+    XnuMachineState *vms = opaque;
 
-    if (kvm_enabled()) {
-        int probe_bitmap;
-
-        if (!kvm_irqchip_in_kernel()) {
-            switch (vms->gic_version) {
-            case VIRT_GIC_VERSION_HOST:
-                warn_report(
-                    "gic-version=host not relevant with kernel-irqchip=off "
-                     "as only userspace GICv2 is supported. Using v2 ...");
-                return;
-            case VIRT_GIC_VERSION_MAX:
-            case VIRT_GIC_VERSION_NOSEL:
-                vms->gic_version = VIRT_GIC_VERSION_2;
-                return;
-            case VIRT_GIC_VERSION_2:
-                return;
-            case VIRT_GIC_VERSION_3:
-                error_report(
-                    "gic-version=3 is not supported with kernel-irqchip=off");
-                exit(1);
-            }
-        }
-
-        probe_bitmap = kvm_arm_vgic_probe();
-        if (!probe_bitmap) {
-            error_report("Unable to determine GIC version supported by host");
-            exit(1);
-        }
-
-        switch (vms->gic_version) {
-        case VIRT_GIC_VERSION_HOST:
-        case VIRT_GIC_VERSION_MAX:
-            if (probe_bitmap & KVM_ARM_VGIC_V3) {
-                vms->gic_version = VIRT_GIC_VERSION_3;
-            } else {
-                vms->gic_version = VIRT_GIC_VERSION_2;
-            }
-            return;
-        case VIRT_GIC_VERSION_NOSEL:
-            if ((probe_bitmap & KVM_ARM_VGIC_V2) && max_cpus <= GIC_NCPU) {
-                vms->gic_version = VIRT_GIC_VERSION_2;
-            } else if (probe_bitmap & KVM_ARM_VGIC_V3) {
-                /*
-                 * in case the host does not support v2 in-kernel emulation or
-                 * the end-user requested more than 8 VCPUs we now default
-                 * to v3. In any case defaulting to v2 would be broken.
-                 */
-                vms->gic_version = VIRT_GIC_VERSION_3;
-            } else if (max_cpus > GIC_NCPU) {
-                error_report("host only supports in-kernel GICv2 emulation "
-                             "but more than 8 vcpus are requested");
-                exit(1);
-            }
-            break;
-        case VIRT_GIC_VERSION_2:
-        case VIRT_GIC_VERSION_3:
-            break;
-        }
-
-        /* Check chosen version is effectively supported by the host */
-        if (vms->gic_version == VIRT_GIC_VERSION_2 &&
-            !(probe_bitmap & KVM_ARM_VGIC_V2)) {
-            error_report("host does not support in-kernel GICv2 emulation");
-            exit(1);
-        } else if (vms->gic_version == VIRT_GIC_VERSION_3 &&
-                   !(probe_bitmap & KVM_ARM_VGIC_V3)) {
-            error_report("host does not support in-kernel GICv3 emulation");
-            exit(1);
-        }
-        return;
-    }
-
-    /* TCG mode */
-    switch (vms->gic_version) {
-    case VIRT_GIC_VERSION_NOSEL:
-        vms->gic_version = VIRT_GIC_VERSION_2;
-        break;
-    case VIRT_GIC_VERSION_MAX:
-        vms->gic_version = VIRT_GIC_VERSION_3;
-        break;
-    case VIRT_GIC_VERSION_HOST:
-        error_report("gic-version=host requires KVM");
-        exit(1);
-    case VIRT_GIC_VERSION_2:
-    case VIRT_GIC_VERSION_3:
-        break;
-    }
+    dpy_gfx_update_full(vms->con);
 }
 
-/*
- * virt_cpu_post_init() must be called after the CPUs have
- * been realized and the GIC has been created.
- */
-static void virt_cpu_post_init(XnuMachineState *vms, int max_cpus,
-                               MemoryRegion *sysmem)
+static const GraphicHwOps xnufb_ops = {
+    .gfx_update = xnufb_update_display,
+};
+
+/* hacky fb */
+static void create_fb(XnuMachineState *vms)
 {
-    bool aarch64, pmu, steal_time;
-    CPUState *cpu;
+    DisplaySurface *surface;
+    void *vram;
 
-    aarch64 = object_property_get_bool(OBJECT(first_cpu), "aarch64", NULL);
-    pmu = object_property_get_bool(OBJECT(first_cpu), "pmu", NULL);
-    steal_time = object_property_get_bool(OBJECT(first_cpu),
-                                          "kvm-steal-time", NULL);
+    vms->con = graphic_console_init(NULL, 0, &xnufb_ops, vms);
+    memory_region_init_ram_nomigrate(&vms->mem_vram, OBJECT(vms), "xnufb-vram",
+                                     vms->memmap[VIRT_FB].size, &error_fatal);
+    vram = memory_region_get_ram_ptr(&vms->mem_vram);
+    memory_region_add_subregion(get_system_memory(), vms->memmap[VIRT_FB].base,
+                                &vms->mem_vram);
 
-    if (kvm_enabled()) {
-        hwaddr pvtime_reg_base = vms->memmap[VIRT_PVTIME].base;
-        hwaddr pvtime_reg_size = vms->memmap[VIRT_PVTIME].size;
-
-        if (steal_time) {
-            MemoryRegion *pvtime = g_new(MemoryRegion, 1);
-            hwaddr pvtime_size = max_cpus * PVTIME_SIZE_PER_CPU;
-
-            /* The memory region size must be a multiple of host page size. */
-            pvtime_size = REAL_HOST_PAGE_ALIGN(pvtime_size);
-
-            if (pvtime_size > pvtime_reg_size) {
-                error_report("pvtime requires a %" HWADDR_PRId
-                             " byte memory region for %d CPUs,"
-                             " but only %" HWADDR_PRId " has been reserved",
-                             pvtime_size, max_cpus, pvtime_reg_size);
-                exit(1);
-            }
-
-            memory_region_init_ram(pvtime, NULL, "pvtime", pvtime_size, NULL);
-            memory_region_add_subregion(sysmem, pvtime_reg_base, pvtime);
-        }
-
-        CPU_FOREACH(cpu) {
-            if (pmu) {
-                assert(arm_feature(&ARM_CPU(cpu)->env, ARM_FEATURE_PMU));
-                if (kvm_irqchip_in_kernel()) {
-                    kvm_arm_pmu_set_irq(cpu, PPI(VIRTUAL_PMU_IRQ));
-                }
-                kvm_arm_pmu_init(cpu);
-            }
-            if (steal_time) {
-                kvm_arm_pvtime_init(cpu, pvtime_reg_base +
-                                         cpu->cpu_index * PVTIME_SIZE_PER_CPU);
-            }
-        }
-    } else {
-        if (aarch64 && vms->highmem) {
-            int requested_pa_size = 64 - clz64(vms->highest_gpa);
-            int pamax = arm_pamax(ARM_CPU(first_cpu));
-
-            if (pamax < requested_pa_size) {
-                error_report("VCPU supports less PA bits (%d) than "
-                             "requested by the memory map (%d)",
-                             pamax, requested_pa_size);
-                exit(1);
-            }
-        }
-    }
+    surface = qemu_create_displaysurface_from(1280, 1024, PIXMAN_LE_a8r8g8b8,
+                                              1280 * 4, vram);
+    dpy_gfx_replace_surface(vms->con, surface);
+    //qemu_console_resize(vms->con, 1280, 1024);
 }
 
 static void machvirt_init(MachineState *machine)
 {
     XnuMachineState *vms = XNU_MACHINE(machine);
-    XnuMachineClass *vmc = XNU_MACHINE_GET_CLASS(machine);
     MachineClass *mc = MACHINE_GET_CLASS(machine);
     const CPUArchIdList *possible_cpus;
     MemoryRegion *sysmem = get_system_memory();
-    MemoryRegion *secure_sysmem = NULL;
-    MemoryRegion *tag_sysmem = NULL;
-    MemoryRegion *secure_tag_sysmem = NULL;
-    int n, virt_max_cpus;
+    int n;
     bool firmware_loaded;
     bool aarch64 = true;
-    bool has_ged = !vmc->no_ged;
     unsigned int smp_cpus = machine->smp.cpus;
-    unsigned int max_cpus = machine->smp.max_cpus;
 
-    /*
-     * In accelerated mode, the memory map is computed earlier in kvm_type()
-     * to create a VM with the right number of IPA bits.
-     */
-    if (!vms->memmap) {
-        virt_set_memmap(vms);
-    }
-
-    /* We can probe only here because during property set
-     * KVM is not available yet
-     */
-    finalize_gic_version(vms);
+    virt_set_memmap(vms);
 
     if (!cpu_type_valid(machine->cpu_type)) {
         error_report("mach-virt: CPU type %s not supported", machine->cpu_type);
         exit(1);
     }
 
-    if (vms->secure) {
-        if (kvm_enabled()) {
-            error_report("mach-virt: KVM does not support Security extensions");
-            exit(1);
-        }
-
-        /*
-         * The Secure view of the world is the same as the NonSecure,
-         * but with a few extra devices. Create it as a container region
-         * containing the system memory at low priority; any secure-only
-         * devices go in at higher priority and take precedence.
-         */
-        secure_sysmem = g_new(MemoryRegion, 1);
-        memory_region_init(secure_sysmem, OBJECT(machine), "secure-memory",
-                           UINT64_MAX);
-        memory_region_add_subregion_overlap(secure_sysmem, 0, sysmem, -1);
-    }
-
-    firmware_loaded = virt_firmware_init(vms, sysmem,
-                                         secure_sysmem ?: sysmem);
-
-    /* If we have an EL3 boot ROM then the assumption is that it will
-     * implement PSCI itself, so disable QEMU's internal implementation
-     * so it doesn't get in the way. Instead of starting secondary
-     * CPUs in PSCI powerdown state we will start them all running and
-     * let the boot ROM sort them out.
-     * The usual case is that we do use QEMU's PSCI implementation;
-     * if the guest has EL2 then we will use SMC as the conduit,
-     * and otherwise we will use HVC (for backwards compatibility and
-     * because if we're using KVM then we must use HVC).
-     */
-    if (vms->secure && firmware_loaded) {
-        vms->psci_conduit = QEMU_PSCI_CONDUIT_DISABLED;
-    } else if (vms->virt) {
-        vms->psci_conduit = QEMU_PSCI_CONDUIT_SMC;
-    } else {
-        vms->psci_conduit = QEMU_PSCI_CONDUIT_HVC;
-    }
-
-    /* The maximum number of CPUs depends on the GIC version, or on how
-     * many redistributors we can fit into the memory map.
-     */
-    if (vms->gic_version == VIRT_GIC_VERSION_3) {
-        virt_max_cpus =
-            vms->memmap[VIRT_GIC_REDIST].size / GICV3_REDIST_SIZE;
-        virt_max_cpus +=
-            vms->memmap[VIRT_HIGH_GIC_REDIST2].size / GICV3_REDIST_SIZE;
-    } else {
-        virt_max_cpus = GIC_NCPU;
-    }
-
-    if (max_cpus > virt_max_cpus) {
-        error_report("Number of SMP CPUs requested (%d) exceeds max CPUs "
-                     "supported by machine 'mach-virt' (%d)",
-                     max_cpus, virt_max_cpus);
-        exit(1);
-    }
+    firmware_loaded = virt_firmware_init(vms, sysmem);
 
     vms->smp_cpus = smp_cpus;
-
-    if (vms->virt && kvm_enabled()) {
-        error_report("mach-virt: KVM does not support providing "
-                     "Virtualization extensions to the guest CPU");
-        exit(1);
-    }
-
-    if (vms->mte && kvm_enabled()) {
-        error_report("mach-virt: KVM does not support providing "
-                     "MTE to the guest CPU");
-        exit(1);
-    }
 
     create_fdt(vms);
 
@@ -2304,42 +1531,10 @@ static void machvirt_init(MachineState *machine)
         cs = CPU(cpuobj);
         cs->cpu_index = n;
 
-        numa_cpu_pre_plug(&possible_cpus->cpus[cs->cpu_index], DEVICE(cpuobj),
-                          &error_fatal);
-
         aarch64 &= object_property_get_bool(cpuobj, "aarch64", NULL);
-
-        if (!vms->secure) {
-            object_property_set_bool(cpuobj, "has_el3", false, NULL);
-        }
 
         if (!vms->virt && object_property_find(cpuobj, "has_el2")) {
             object_property_set_bool(cpuobj, "has_el2", false, NULL);
-        }
-
-        if (vms->psci_conduit != QEMU_PSCI_CONDUIT_DISABLED) {
-            object_property_set_int(cpuobj, "psci-conduit", vms->psci_conduit,
-                                    NULL);
-
-            /* Secondary CPUs start in PSCI powered-down state */
-            if (n > 0) {
-                object_property_set_bool(cpuobj, "start-powered-off", true,
-                                         NULL);
-            }
-        }
-
-        if (vmc->kvm_no_adjvtime &&
-            object_property_find(cpuobj, "kvm-no-adjvtime")) {
-            object_property_set_bool(cpuobj, "kvm-no-adjvtime", true, NULL);
-        }
-
-        if (vmc->no_kvm_steal_time &&
-            object_property_find(cpuobj, "kvm-steal-time")) {
-            object_property_set_bool(cpuobj, "kvm-steal-time", false, NULL);
-        }
-
-        if (vmc->no_pmu && object_property_find(cpuobj, "pmu")) {
-            object_property_set_bool(cpuobj, "pmu", false, NULL);
         }
 
         if (object_property_find(cpuobj, "reset-cbar")) {
@@ -2350,55 +1545,16 @@ static void machvirt_init(MachineState *machine)
 
         object_property_set_link(cpuobj, "memory", OBJECT(sysmem),
                                  &error_abort);
-        if (vms->secure) {
-            object_property_set_link(cpuobj, "secure-memory",
-                                     OBJECT(secure_sysmem), &error_abort);
-        }
-
-        if (vms->mte) {
-            /* Create the memory region only once, but link to all cpus. */
-            if (!tag_sysmem) {
-                /*
-                 * The property exists only if MemTag is supported.
-                 * If it is, we must allocate the ram to back that up.
-                 */
-                if (!object_property_find(cpuobj, "tag-memory")) {
-                    error_report("MTE requested, but not supported "
-                                 "by the guest CPU");
-                    exit(1);
-                }
-
-                tag_sysmem = g_new(MemoryRegion, 1);
-                memory_region_init(tag_sysmem, OBJECT(machine),
-                                   "tag-memory", UINT64_MAX / 32);
-
-                if (vms->secure) {
-                    secure_tag_sysmem = g_new(MemoryRegion, 1);
-                    memory_region_init(secure_tag_sysmem, OBJECT(machine),
-                                       "secure-tag-memory", UINT64_MAX / 32);
-
-                    /* As with ram, secure-tag takes precedence over tag.  */
-                    memory_region_add_subregion_overlap(secure_tag_sysmem, 0,
-                                                        tag_sysmem, -1);
-                }
-            }
-
-            object_property_set_link(cpuobj, "tag-memory", OBJECT(tag_sysmem),
-                                     &error_abort);
-            if (vms->secure) {
-                object_property_set_link(cpuobj, "secure-tag-memory",
-                                         OBJECT(secure_tag_sysmem),
-                                         &error_abort);
-            }
-        }
-
         define_arm_cp_regs_with_opaque(ARM_CPU(cs), reginfo, vms);
         vms->apsts_el1 = 1;
+        vms->apctl_el1 = 2; // 8020
 
         qdev_realize(DEVICE(cpuobj), NULL, &error_fatal);
+
+        qdev_connect_gpio_out(DEVICE(cpuobj), GTIMER_VIRT, qdev_get_gpio_in(DEVICE(cpuobj), ARM_CPU_FIQ));
+
         object_unref(cpuobj);
     }
-    fdt_add_timer_nodes(vms);
     fdt_add_cpu_nodes(vms);
 
     memory_region_add_subregion(sysmem, vms->memmap[VIRT_MEM].base,
@@ -2408,65 +1564,19 @@ static void machvirt_init(MachineState *machine)
                                     &machine->device_memory->mr);
     }
 
-    virt_flash_fdt(vms, sysmem, secure_sysmem ?: sysmem);
-
-    create_gic(vms);
-
-    virt_cpu_post_init(vms, possible_cpus->len, sysmem);
-
-    fdt_add_pmu_nodes(vms);
-
     create_arm_io(vms);
+    create_aic(vms);
+    create_aic_tb(vms);
     create_uart(vms, VIRT_UART, sysmem, serial_hd(0));
-
-    if (vms->secure) {
-        create_secure_ram(vms, secure_sysmem, secure_tag_sysmem);
-        create_uart(vms, VIRT_SECURE_UART, secure_sysmem, serial_hd(1));
-    }
-
-    if (tag_sysmem) {
-        create_tag_ram(tag_sysmem, vms->memmap[VIRT_MEM].base,
-                       machine->ram_size, "mach-virt.tag");
-    }
-
-    vms->highmem_ecam &= vms->highmem && (!firmware_loaded || aarch64);
 
     create_rtc(vms);
 
     create_pcie(vms);
 
-    if (has_ged && aarch64 && firmware_loaded && virt_is_acpi_enabled(vms)) {
-        vms->acpi_dev = create_acpi_ged(vms);
-    } else {
-        create_gpio(vms);
-    }
-
-     /* connect powerdown request */
-     vms->powerdown_notifier.notify = virt_powerdown_req;
-     qemu_register_powerdown_notifier(&vms->powerdown_notifier);
-
-    /* Create mmio transports, so the user can create virtio backends
-     * (which will be automatically plugged in to the transports). If
-     * no backend is created the transport will just sit harmlessly idle.
-     */
-    create_virtio_devices(vms);
+    create_fb(vms);
 
     vms->fw_cfg = create_fw_cfg(vms, &address_space_memory);
     rom_set_fw(vms->fw_cfg);
-
-    create_platform_bus(vms);
-
-    if (machine->nvdimms_state->is_enabled) {
-        const struct AcpiGenericAddress arm_virt_nvdimm_acpi_dsmio = {
-            .space_id = AML_AS_SYSTEM_MEMORY,
-            .address = vms->memmap[VIRT_NVDIMM_ACPI].base,
-            .bit_width = NVDIMM_ACPI_IO_LEN << 3
-        };
-
-        nvdimm_init_acpi_state(machine->nvdimms_state, sysmem,
-                               arm_virt_nvdimm_acpi_dsmio,
-                               vms->fw_cfg, OBJECT(vms));
-    }
 
     vms->bootinfo.ram_size = machine->ram_size;
     vms->bootinfo.nb_cpus = smp_cpus;
@@ -2477,26 +1587,17 @@ static void machvirt_init(MachineState *machine)
     vms->bootinfo.firmware_loaded = firmware_loaded;
     arm_load_kernel(ARM_CPU(first_cpu), machine, &vms->bootinfo);
 
+    /* Tell loader code to jump into U-Boot */
+    vms->bootinfo.is_linux = true;
+    vms->bootinfo.loader_start = vms->memmap[VIRT_MEM].base + (4 * MiB);
+    ARM_CPU(first_cpu)->env.boot_info = &vms->bootinfo;
+
     /* Load -kernel argument to 16MB */
-printf("Loading '%s' to %lx\n", vms->parent.kernel_filename, GiB + (16 * MiB));
-    assert(load_image_targphys(vms->parent.kernel_filename, GiB + (16 * MiB), 128 * MiB) > 0);
+printf("Loading '%s' to %lx\n", vms->parent.kernel_filename, vms->memmap[VIRT_MEM].base + (16 * MiB));
+    assert(load_image_targphys(vms->parent.kernel_filename, vms->memmap[VIRT_MEM].base + (16 * MiB), 128 * MiB) > 0);
 
     vms->machine_done.notify = xnu_machine_done;
     qemu_add_machine_init_done_notifier(&vms->machine_done);
-}
-
-static bool virt_get_secure(Object *obj, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    return vms->secure;
-}
-
-static void virt_set_secure(Object *obj, bool value, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    vms->secure = value;
 }
 
 static bool virt_get_virt(Object *obj, Error **errp)
@@ -2513,133 +1614,6 @@ static void virt_set_virt(Object *obj, bool value, Error **errp)
     vms->virt = value;
 }
 
-static bool virt_get_highmem(Object *obj, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    return vms->highmem;
-}
-
-static void virt_set_highmem(Object *obj, bool value, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    vms->highmem = value;
-}
-
-static bool virt_get_its(Object *obj, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    return vms->its;
-}
-
-static void virt_set_its(Object *obj, bool value, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    vms->its = value;
-}
-
-static void virt_get_acpi(Object *obj, Visitor *v, const char *name,
-                          void *opaque, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-    OnOffAuto acpi = vms->acpi;
-
-    visit_type_OnOffAuto(v, name, &acpi, errp);
-}
-
-static void virt_set_acpi(Object *obj, Visitor *v, const char *name,
-                          void *opaque, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    visit_type_OnOffAuto(v, name, &vms->acpi, errp);
-}
-
-static bool virt_get_ras(Object *obj, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    return vms->ras;
-}
-
-static void virt_set_ras(Object *obj, bool value, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    vms->ras = value;
-}
-
-static bool virt_get_mte(Object *obj, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    return vms->mte;
-}
-
-static void virt_set_mte(Object *obj, bool value, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    vms->mte = value;
-}
-
-static char *virt_get_gic_version(Object *obj, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-    const char *val = vms->gic_version == VIRT_GIC_VERSION_3 ? "3" : "2";
-
-    return g_strdup(val);
-}
-
-static void virt_set_gic_version(Object *obj, const char *value, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    if (!strcmp(value, "3")) {
-        vms->gic_version = VIRT_GIC_VERSION_3;
-    } else if (!strcmp(value, "2")) {
-        vms->gic_version = VIRT_GIC_VERSION_2;
-    } else if (!strcmp(value, "host")) {
-        vms->gic_version = VIRT_GIC_VERSION_HOST; /* Will probe later */
-    } else if (!strcmp(value, "max")) {
-        vms->gic_version = VIRT_GIC_VERSION_MAX; /* Will probe later */
-    } else {
-        error_setg(errp, "Invalid gic-version value");
-        error_append_hint(errp, "Valid values are 3, 2, host, max.\n");
-    }
-}
-
-static char *virt_get_iommu(Object *obj, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    switch (vms->iommu) {
-    case VIRT_IOMMU_NONE:
-        return g_strdup("none");
-    case VIRT_IOMMU_SMMUV3:
-        return g_strdup("smmuv3");
-    default:
-        g_assert_not_reached();
-    }
-}
-
-static void virt_set_iommu(Object *obj, const char *value, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(obj);
-
-    if (!strcmp(value, "smmuv3")) {
-        vms->iommu = VIRT_IOMMU_SMMUV3;
-    } else if (!strcmp(value, "none")) {
-        vms->iommu = VIRT_IOMMU_NONE;
-    } else {
-        error_setg(errp, "Invalid iommu value");
-        error_append_hint(errp, "Valid values are none, smmuv3.\n");
-    }
-}
-
 static CpuInstanceProperties
 virt_cpu_index_to_props(MachineState *ms, unsigned cpu_index)
 {
@@ -2648,11 +1622,6 @@ virt_cpu_index_to_props(MachineState *ms, unsigned cpu_index)
 
     assert(cpu_index < possible_cpus->len);
     return possible_cpus->cpus[cpu_index].props;
-}
-
-static int64_t virt_get_default_cpu_node_id(const MachineState *ms, int idx)
-{
-    return idx % ms->numa_state->num_nodes;
 }
 
 static const CPUArchIdList *virt_possible_cpu_arch_ids(MachineState *ms)
@@ -2679,280 +1648,27 @@ static const CPUArchIdList *virt_possible_cpu_arch_ids(MachineState *ms)
     return ms->possible_cpus;
 }
 
-static void virt_memory_pre_plug(HotplugHandler *hotplug_dev, DeviceState *dev,
-                                 Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(hotplug_dev);
-    const MachineState *ms = MACHINE(hotplug_dev);
-    const bool is_nvdimm = object_dynamic_cast(OBJECT(dev), TYPE_NVDIMM);
-
-    if (!vms->acpi_dev) {
-        error_setg(errp,
-                   "memory hotplug is not enabled: missing acpi-ged device");
-        return;
-    }
-
-    if (vms->mte) {
-        error_setg(errp, "memory hotplug is not enabled: MTE is enabled");
-        return;
-    }
-
-    if (is_nvdimm && !ms->nvdimms_state->is_enabled) {
-        error_setg(errp, "nvdimm is not enabled: add 'nvdimm=on' to '-M'");
-        return;
-    }
-
-    pc_dimm_pre_plug(PC_DIMM(dev), MACHINE(hotplug_dev), NULL, errp);
-}
-
-static void virt_memory_plug(HotplugHandler *hotplug_dev,
-                             DeviceState *dev, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(hotplug_dev);
-    MachineState *ms = MACHINE(hotplug_dev);
-    bool is_nvdimm = object_dynamic_cast(OBJECT(dev), TYPE_NVDIMM);
-
-    pc_dimm_plug(PC_DIMM(dev), MACHINE(vms));
-
-    if (is_nvdimm) {
-        nvdimm_plug(ms->nvdimms_state);
-    }
-
-    hotplug_handler_plug(HOTPLUG_HANDLER(vms->acpi_dev),
-                         dev, &error_abort);
-}
-
-static void xnu_machine_device_pre_plug_cb(HotplugHandler *hotplug_dev,
-                                            DeviceState *dev, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(hotplug_dev);
-
-    if (object_dynamic_cast(OBJECT(dev), TYPE_PC_DIMM)) {
-        virt_memory_pre_plug(hotplug_dev, dev, errp);
-    } else if (object_dynamic_cast(OBJECT(dev), TYPE_VIRTIO_IOMMU_PCI)) {
-        hwaddr db_start = 0, db_end = 0;
-        char *resv_prop_str;
-
-        switch (vms->msi_controller) {
-        case VIRT_MSI_CTRL_NONE:
-            return;
-        case VIRT_MSI_CTRL_ITS:
-            /* GITS_TRANSLATER page */
-            db_start = base_memmap[VIRT_GIC_ITS].base + 0x10000;
-            db_end = base_memmap[VIRT_GIC_ITS].base +
-                     base_memmap[VIRT_GIC_ITS].size - 1;
-            break;
-        case VIRT_MSI_CTRL_GICV2M:
-            /* MSI_SETSPI_NS page */
-            db_start = base_memmap[VIRT_GIC_V2M].base;
-            db_end = db_start + base_memmap[VIRT_GIC_V2M].size - 1;
-            break;
-        }
-        resv_prop_str = g_strdup_printf("0x%"PRIx64":0x%"PRIx64":%u",
-                                        db_start, db_end,
-                                        VIRTIO_IOMMU_RESV_MEM_T_MSI);
-
-        qdev_prop_set_uint32(dev, "len-reserved-regions", 1);
-        qdev_prop_set_string(dev, "reserved-regions[0]", resv_prop_str);
-        g_free(resv_prop_str);
-    }
-}
-
-static void xnu_machine_device_plug_cb(HotplugHandler *hotplug_dev,
-                                        DeviceState *dev, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(hotplug_dev);
-
-    if (vms->platform_bus_dev) {
-        if (object_dynamic_cast(OBJECT(dev), TYPE_SYS_BUS_DEVICE)) {
-            platform_bus_link_device(PLATFORM_BUS_DEVICE(vms->platform_bus_dev),
-                                     SYS_BUS_DEVICE(dev));
-        }
-    }
-    if (object_dynamic_cast(OBJECT(dev), TYPE_PC_DIMM)) {
-        virt_memory_plug(hotplug_dev, dev, errp);
-    }
-    if (object_dynamic_cast(OBJECT(dev), TYPE_VIRTIO_IOMMU_PCI)) {
-        PCIDevice *pdev = PCI_DEVICE(dev);
-
-        vms->iommu = VIRT_IOMMU_VIRTIO;
-        vms->virtio_iommu_bdf = pci_get_bdf(pdev);
-        create_virtio_iommu_dt_bindings(vms);
-    }
-}
-
-static void virt_dimm_unplug_request(HotplugHandler *hotplug_dev,
-                                     DeviceState *dev, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(hotplug_dev);
-    Error *local_err = NULL;
-
-    if (!vms->acpi_dev) {
-        error_setg(&local_err,
-                   "memory hotplug is not enabled: missing acpi-ged device");
-        goto out;
-    }
-
-    if (object_dynamic_cast(OBJECT(dev), TYPE_NVDIMM)) {
-        error_setg(&local_err,
-                   "nvdimm device hot unplug is not supported yet.");
-        goto out;
-    }
-
-    hotplug_handler_unplug_request(HOTPLUG_HANDLER(vms->acpi_dev), dev,
-                                   &local_err);
-out:
-    error_propagate(errp, local_err);
-}
-
-static void virt_dimm_unplug(HotplugHandler *hotplug_dev,
-                             DeviceState *dev, Error **errp)
-{
-    XnuMachineState *vms = XNU_MACHINE(hotplug_dev);
-    Error *local_err = NULL;
-
-    hotplug_handler_unplug(HOTPLUG_HANDLER(vms->acpi_dev), dev, &local_err);
-    if (local_err) {
-        goto out;
-    }
-
-    pc_dimm_unplug(PC_DIMM(dev), MACHINE(vms));
-    qdev_unrealize(dev);
-
-out:
-    error_propagate(errp, local_err);
-}
-
-static void xnu_machine_device_unplug_request_cb(HotplugHandler *hotplug_dev,
-                                          DeviceState *dev, Error **errp)
-{
-    if (object_dynamic_cast(OBJECT(dev), TYPE_PC_DIMM)) {
-        virt_dimm_unplug_request(hotplug_dev, dev, errp);
-    } else {
-        error_setg(errp, "device unplug request for unsupported device"
-                   " type: %s", object_get_typename(OBJECT(dev)));
-    }
-}
-
-static void xnu_machine_device_unplug_cb(HotplugHandler *hotplug_dev,
-                                          DeviceState *dev, Error **errp)
-{
-    if (object_dynamic_cast(OBJECT(dev), TYPE_PC_DIMM)) {
-        virt_dimm_unplug(hotplug_dev, dev, errp);
-    } else {
-        error_setg(errp, "virt: device unplug for unsupported device"
-                   " type: %s", object_get_typename(OBJECT(dev)));
-    }
-}
-
-static HotplugHandler *xnu_machine_get_hotplug_handler(MachineState *machine,
-                                                        DeviceState *dev)
-{
-    if (object_dynamic_cast(OBJECT(dev), TYPE_SYS_BUS_DEVICE) ||
-       (object_dynamic_cast(OBJECT(dev), TYPE_PC_DIMM))) {
-        return HOTPLUG_HANDLER(machine);
-    }
-    if (object_dynamic_cast(OBJECT(dev), TYPE_VIRTIO_IOMMU_PCI)) {
-        XnuMachineState *vms = XNU_MACHINE(machine);
-
-        if (!vms->bootinfo.firmware_loaded || !virt_is_acpi_enabled(vms)) {
-            return HOTPLUG_HANDLER(machine);
-        }
-    }
-    return NULL;
-}
-
-/*
- * for arm64 kvm_type [7-0] encodes the requested number of bits
- * in the IPA address space
- */
-static int virt_kvm_type(MachineState *ms, const char *type_str)
-{
-    XnuMachineState *vms = XNU_MACHINE(ms);
-    int max_vm_pa_size = kvm_arm_get_max_vm_ipa_size(ms);
-    int requested_pa_size;
-
-    /* we freeze the memory map to compute the highest gpa */
-    virt_set_memmap(vms);
-
-    requested_pa_size = 64 - clz64(vms->highest_gpa);
-
-    if (requested_pa_size > max_vm_pa_size) {
-        error_report("-m and ,maxmem option values "
-                     "require an IPA range (%d bits) larger than "
-                     "the one supported by the host (%d bits)",
-                     requested_pa_size, max_vm_pa_size);
-       exit(1);
-    }
-    /*
-     * By default we return 0 which corresponds to an implicit legacy
-     * 40b IPA setting. Otherwise we return the actual requested PA
-     * logsize
-     */
-    return requested_pa_size > 40 ? requested_pa_size : 0;
-}
-
 static void xnu_machine_class_init(ObjectClass *oc, void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
-    HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
 
     mc->init = machvirt_init;
-    /* Start with max_cpus set to 512, which is the maximum supported by KVM.
-     * The value may be reduced later when we have more information about the
-     * configuration of the particular instance.
-     */
-    mc->max_cpus = 512;
-    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_VFIO_CALXEDA_XGMAC);
-    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_VFIO_AMD_XGBE);
-    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_RAMFB_DEVICE);
-    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_VFIO_PLATFORM);
-    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_TPM_TIS_SYSBUS);
+    mc->max_cpus = 1;
     mc->block_default_type = IF_VIRTIO;
     mc->no_cdrom = 1;
     mc->pci_allow_0_address = true;
-    /* We know we will never create a pre-ARMv7 CPU which needs 1K pages */
     mc->minimum_page_bits = 12;
     mc->possible_cpu_arch_ids = virt_possible_cpu_arch_ids;
     mc->cpu_index_to_instance_props = virt_cpu_index_to_props;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("max");
-    mc->get_default_cpu_node_id = virt_get_default_cpu_node_id;
-    mc->kvm_type = virt_kvm_type;
-    assert(!mc->get_hotplug_handler);
-    mc->get_hotplug_handler = xnu_machine_get_hotplug_handler;
-    hc->pre_plug = xnu_machine_device_pre_plug_cb;
-    hc->plug = xnu_machine_device_plug_cb;
-    hc->unplug_request = xnu_machine_device_unplug_request_cb;
-    hc->unplug = xnu_machine_device_unplug_cb;
-    mc->nvdimm_supported = true;
-    mc->auto_enable_numa_with_memhp = true;
-    mc->auto_enable_numa_with_memdev = true;
     mc->default_ram_id = "mach-virt.ram";
-
-    object_class_property_add(oc, "acpi", "OnOffAuto",
-        virt_get_acpi, virt_set_acpi,
-        NULL, NULL);
-    object_class_property_set_description(oc, "acpi",
-        "Enable ACPI");
 }
 
 static void virt_instance_init(Object *obj)
 {
     XnuMachineState *vms = XNU_MACHINE(obj);
-    XnuMachineClass *vmc = XNU_MACHINE_GET_CLASS(vms);
 
 printf("XXX %s:%d\n", __func__, __LINE__);
-
-    /* EL3 is disabled by default on virt: this makes us consistent
-     * between KVM and TCG for this board, and it also allows us to
-     * boot UEFI blobs which assume no TrustZone support.
-     */
-    vms->secure = false;
-    object_property_add_bool(obj, "secure", virt_get_secure,
-                             virt_set_secure);
-    object_property_set_description(obj, "secure",
-                                    "Set on/off to enable/disable the ARM "
-                                    "Security Extensions (TrustZone)");
 
     /* EL2 is also disabled by default, for similar reasons */
     vms->virt = false;
@@ -2963,60 +1679,7 @@ printf("XXX %s:%d\n", __func__, __LINE__);
                                     "guest CPU which implements the ARM "
                                     "Virtualization Extensions");
 
-    /* High memory is enabled by default */
-    vms->highmem = true;
-    object_property_add_bool(obj, "highmem", virt_get_highmem,
-                             virt_set_highmem);
-    object_property_set_description(obj, "highmem",
-                                    "Set on/off to enable/disable using "
-                                    "physical address space above 32 bits");
-    vms->gic_version = VIRT_GIC_VERSION_NOSEL;
-    object_property_add_str(obj, "gic-version", virt_get_gic_version,
-                        virt_set_gic_version);
-    object_property_set_description(obj, "gic-version",
-                                    "Set GIC version. "
-                                    "Valid values are 2, 3, host and max");
-
-    vms->highmem_ecam = !vmc->no_highmem_ecam;
-
-    if (vmc->no_its) {
-        vms->its = false;
-    } else {
-        /* Default allows ITS instantiation */
-        vms->its = true;
-        object_property_add_bool(obj, "its", virt_get_its,
-                                 virt_set_its);
-        object_property_set_description(obj, "its",
-                                        "Set on/off to enable/disable "
-                                        "ITS instantiation");
-    }
-
-    /* Default disallows iommu instantiation */
-    vms->iommu = VIRT_IOMMU_NONE;
-    object_property_add_str(obj, "iommu", virt_get_iommu, virt_set_iommu);
-    object_property_set_description(obj, "iommu",
-                                    "Set the IOMMU type. "
-                                    "Valid values are none and smmuv3");
-
-    /* Default disallows RAS instantiation */
-    vms->ras = false;
-    object_property_add_bool(obj, "ras", virt_get_ras,
-                             virt_set_ras);
-    object_property_set_description(obj, "ras",
-                                    "Set on/off to enable/disable reporting host memory errors "
-                                    "to a KVM guest using ACPI and guest external abort exceptions");
-
-    /* MTE is disabled by default.  */
-    vms->mte = false;
-    object_property_add_bool(obj, "mte", virt_get_mte, virt_set_mte);
-    object_property_set_description(obj, "mte",
-                                    "Set on/off to enable/disable emulating a "
-                                    "guest CPU which implements the ARM "
-                                    "Memory Tagging Extension");
-
     vms->irqmap = a15irqmap;
-
-    virt_flash_create(vms);
 }
 
 static const TypeInfo xnu_machine_info = {

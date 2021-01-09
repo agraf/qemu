@@ -24,6 +24,7 @@
 #include "hw/sysbus.h"
 #include "hw/pci/pci.h"
 #include "hw/pci/pcie_host.h"
+#include "hw/pci/pcie_port.h"
 #include "qom/object.h"
 
 #define TYPE_GPEX_HOST "gpex-pcihost"
@@ -36,7 +37,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(GPEXRootState, GPEX_ROOT_DEVICE)
 
 struct GPEXRootState {
     /*< private >*/
-    PCIDevice parent_obj;
+    PCIESlot parent_obj;
     /*< public >*/
 };
 

@@ -4757,6 +4757,10 @@ static void sctlr_write(CPUARMState *env, const ARMCPRegInfo *ri,
         return;
     }
 
+    /* XXX fixed bits on Apple Silicon */
+    value |= SCTLR_ITD;
+    value &= ~SCTLR_CP15BEN;
+
     raw_write(env, ri, value);
 
     /* This may enable/disable the MMU, so do a TLB flush.  */

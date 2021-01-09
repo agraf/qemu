@@ -2603,9 +2603,9 @@ static void nvme_init_cmb(NvmeCtrl *n, PCIDevice *pci_dev)
     memory_region_init_io(&n->ctrl_mem, OBJECT(n), &nvme_cmb_ops, n,
                           "nvme-cmb", NVME_CMBSZ_GETSIZE(n->bar.cmbsz));
     pci_register_bar(pci_dev, NVME_CMBLOC_BIR(n->bar.cmbloc),
-                     PCI_BASE_ADDRESS_SPACE_MEMORY |
+                     PCI_BASE_ADDRESS_SPACE_MEMORY/* |
                      PCI_BASE_ADDRESS_MEM_TYPE_64 |
-                     PCI_BASE_ADDRESS_MEM_PREFETCH, &n->ctrl_mem);
+                     PCI_BASE_ADDRESS_MEM_PREFETCH*/, &n->ctrl_mem);
 }
 
 static void nvme_init_pmr(NvmeCtrl *n, PCIDevice *pci_dev)
@@ -2652,9 +2652,9 @@ static void nvme_init_pmr(NvmeCtrl *n, PCIDevice *pci_dev)
     NVME_PMRMSC_SET_CBA(n->bar.pmrmsc, 0);
 
     pci_register_bar(pci_dev, NVME_PMRCAP_BIR(n->bar.pmrcap),
-                     PCI_BASE_ADDRESS_SPACE_MEMORY |
+                     PCI_BASE_ADDRESS_SPACE_MEMORY/* |
                      PCI_BASE_ADDRESS_MEM_TYPE_64 |
-                     PCI_BASE_ADDRESS_MEM_PREFETCH, &n->pmrdev->mr);
+                     PCI_BASE_ADDRESS_MEM_PREFETCH*/, &n->pmrdev->mr);
 }
 
 static void nvme_init_pci(NvmeCtrl *n, PCIDevice *pci_dev, Error **errp)
@@ -2677,8 +2677,8 @@ static void nvme_init_pci(NvmeCtrl *n, PCIDevice *pci_dev, Error **errp)
 
     memory_region_init_io(&n->iomem, OBJECT(n), &nvme_mmio_ops, n, "nvme",
                           n->reg_size);
-    pci_register_bar(pci_dev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY |
-                     PCI_BASE_ADDRESS_MEM_TYPE_64, &n->iomem);
+    pci_register_bar(pci_dev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY /*|
+                     PCI_BASE_ADDRESS_MEM_TYPE_64*/, &n->iomem);
     if (msix_init_exclusive_bar(pci_dev, n->params.msix_qsize, 4, errp)) {
         return;
     }
