@@ -2846,6 +2846,8 @@ static void fdc_isa_build_aml(ISADevice *isadev, Aml *scope)
     Aml *crs;
     int i;
 
+if (1) return;
+
 #define ACPI_FDE_MAX_FD 4
     uint32_t fde_buf[5] = {
         0, 0, 0, 0,     /* presence of floppy drives #0 - #3 */

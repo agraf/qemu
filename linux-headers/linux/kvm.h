@@ -415,17 +415,16 @@ struct kvm_run {
 			__u64 esr_iss;
 			__u64 fault_ipa;
 		} arm_nisv;
-		/* KVM_EXIT_X86_RDMSR / KVM_EXIT_X86_WRMSR */
-		struct {
-			__u8 error; /* user -> kernel */
-			__u8 pad[7];
-#define KVM_MSR_EXIT_REASON_INVAL	(1 << 0)
-#define KVM_MSR_EXIT_REASON_UNKNOWN	(1 << 1)
-#define KVM_MSR_EXIT_REASON_FILTER	(1 << 2)
-			__u32 reason; /* kernel -> user */
-			__u32 index; /* kernel -> user */
-			__u64 data; /* kernel <-> user */
-		} msr;
+                /* KVM_EXIT_X86_RDMSR / KVM_EXIT_X86_WRMSR */
+                struct {
+                        __u8 error; /* user -> kernel */
+                        __u8 pad[3];
+ #define KVM_MSR_EXIT_REASON_INVAL      (1 << 0)
+ #define KVM_MSR_EXIT_REASON_FILTER     (1 << 1)
+                        __u32 reason; /* kernel -> user */
+                        __u32 index; /* kernel -> user */
+                        __u64 data; /* kernel <-> user */
+                } msr;
 		/* Fix the size of the union. */
 		char padding[256];
 	};
@@ -1050,8 +1049,10 @@ struct kvm_ppc_resize_hpt {
 #define KVM_CAP_SMALLER_MAXPHYADDR 185
 #define KVM_CAP_S390_DIAG318 186
 #define KVM_CAP_STEAL_TIME 187
-#define KVM_CAP_X86_USER_SPACE_MSR 188
-#define KVM_CAP_X86_MSR_FILTER 189
+//#define KVM_CAP_X86_USER_SPACE_MSR 188
+//#define KVM_CAP_X86_MSR_FILTER 189
+#define KVM_CAP_X86_USER_SPACE_MSR 184
+#define KVM_CAP_X86_MSR_FILTER 185
 #define KVM_CAP_ENFORCE_PV_FEATURE_CPUID 190
 
 #ifdef KVM_CAP_IRQ_ROUTING
