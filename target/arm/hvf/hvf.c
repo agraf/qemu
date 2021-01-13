@@ -45,6 +45,9 @@
     ((op0 << 20) | (op2 << 17) | (op1 << 14) | (crn << 10) | (crm << 1))
 #define SYSREG_MASK           SYSREG(0x3, 0x7, 0x7, 0xf, 0xf)
 #define SYSREG_CNTPCT_EL0     SYSREG(3, 3, 1, 14, 0)
+#define SYSREG_CNTP_CTL_EL0   SYSREG(3, 3, 1, 14, 2)
+#define SYSREG_CNTP_TVAL_EL0  SYSREG(3, 3, 0, 14, 2)
+#define SYSREG_CNTP_CVAL_EL0  SYSREG(3, 3, 2, 14, 2)
 #define SYSREG_PMCCNTR_EL0    SYSREG(3, 3, 0, 9, 13)
 
 #define SYSREG_ICC_AP0R0_EL1     SYSREG(3, 0, 4, 12, 8)
@@ -130,6 +133,46 @@
 #define SYSREG_UNKNOWN_PPL2      SYSREG(3, 6, 1, 15, 10)
 // +    XNU_CPREG_DEF(tlbi_rvae1is, 1, 0, 8, 2, 1, PL1_RW)
 #define SYSREG_UNKNOWN_PAN1      SYSREG(3, 4, 3, 15, 1)
+
+#define SYSREG_UNKNOWN_PPL3      SYSREG(3, 6, 0, 15, 3)
+#define SYSREG_IPI_SR      SYSREG(3, 5, 1, 15, 1)
+#define SYSREG_IPI_CR      SYSREG(3, 5, 1, 15, 3)
+#define SYSREG_IPI_RR_LOCAL      SYSREG(3, 5, 0, 15, 0)
+#define SYSREG_IPI_RR_GLOBAL      SYSREG(3, 5, 1, 15, 0)
+#define SYSREG_APRR0_EL1      SYSREG(3, 4, 0, 15, 2) // 8020
+#define SYSREG_APRR1_EL1      SYSREG(3, 4, 1, 15, 2) // 8020
+#define SYSREG_KTRR_LOCK_EL1      SYSREG(3, 4, 2, 15, 2) // 8020
+#define SYSREG_KTRR_LOWER_EL1      SYSREG(3, 4, 3, 15, 2) // 8020
+#define SYSREG_KTRR_UPPER_EL1      SYSREG(3, 4, 4, 15, 2) // 8020
+#define SYSREG_KTRR_UNKNOWN      SYSREG(3, 4, 5, 15, 2) // 8020
+#define SYSREG_APRR_MASK_EN_EL1      SYSREG(3, 4, 6, 15, 2) // 8020
+#define SYSREG_APRR_MASK_EL0      SYSREG(3, 4, 7, 15, 2) // 8020
+
+#define SYSREG_UPMCR0      SYSREG(3, 7, 4, 15, 0)
+#define SYSREG_UPMC8      SYSREG(3, 7, 5, 15, 0)
+#define SYSREG_UPMESR0      SYSREG(3, 7, 4, 15, 1)
+#define SYSREG_UPMC9      SYSREG(3, 7, 5, 15, 1)
+#define SYSREG_UPMC10      SYSREG(3, 7, 5, 15, 2)
+#define SYSREG_UPMECM0      SYSREG(3, 7, 4, 15, 3)
+#define SYSREG_UPMC11      SYSREG(3, 7, 5, 15, 3)
+#define SYSREG_UPMECM1      SYSREG(3, 7, 4, 15, 4)
+#define SYSREG_UPMC12      SYSREG(3, 7, 5, 15, 4)
+#define SYSREG_UPMPCM      SYSREG(3, 7, 4, 15, 5)
+#define SYSREG_UPMC13      SYSREG(3, 7, 5, 15, 5)
+#define SYSREG_UPMSR      SYSREG(3, 7, 4, 15, 6)
+#define SYSREG_UPMC14      SYSREG(3, 7, 5, 15, 6)
+#define SYSREG_UPMC0      SYSREG(3, 7, 4, 15, 7)
+#define SYSREG_UPMC15      SYSREG(3, 7, 5, 15, 7)
+#define SYSREG_UPMC1      SYSREG(3, 7, 4, 15, 8)
+#define SYSREG_UPMECM2      SYSREG(3, 7, 5, 15, 8)
+#define SYSREG_UPMC2      SYSREG(3, 7, 4, 15, 9)
+#define SYSREG_UPMECM3      SYSREG(3, 7, 5, 15, 9)
+#define SYSREG_UPMC3      SYSREG(3, 7, 4, 15, 10)
+#define SYSREG_UPMC4      SYSREG(3, 7, 4, 15, 11)
+#define SYSREG_UPMESR1      SYSREG(3, 7, 5, 15, 11)
+#define SYSREG_UPMC5      SYSREG(3, 7, 4, 15, 12)
+#define SYSREG_UPMC6      SYSREG(3, 7, 4, 15, 13)
+#define SYSREG_UPMC7      SYSREG(3, 7, 4, 15, 14)
 
 #define WFX_IS_WFE (1 << 0)
 
@@ -313,7 +356,7 @@ static const struct hvf_sreg_match hvf_sreg_match[] = {
     { HV_SYS_REG_CONTEXTIDR_EL1, HVF_SYSREG(13, 0, 3, 0, 1) },
     { HV_SYS_REG_TPIDR_EL1, HVF_SYSREG(13, 0, 3, 0, 4) },
     { HV_SYS_REG_CNTKCTL_EL1, HVF_SYSREG(14, 1, 3, 0, 0) },
-    { HV_SYS_REG_CSSELR_EL1, HVF_SYSREG(0, 0, 3, 2, 0) },
+//    { HV_SYS_REG_CSSELR_EL1, HVF_SYSREG(0, 0, 3, 2, 0) },
     { HV_SYS_REG_TPIDR_EL0, HVF_SYSREG(13, 0, 3, 3, 2) },
     { HV_SYS_REG_TPIDRRO_EL0, HVF_SYSREG(13, 0, 3, 3, 3) },
     { HV_SYS_REG_CNTV_CTL_EL0, HVF_SYSREG(14, 3, 3, 3, 1) },
@@ -324,8 +367,18 @@ static const struct hvf_sreg_match hvf_sreg_match[] = {
 static struct hack_regs {
     uint64_t apctl;
     uint64_t apsts;
+    uint64_t aprr0;
+    uint64_t aprr1;
+    uint64_t aprr_mask_el0;
+    uint64_t pmcr0;
+    uint64_t pmcr1;
+    uint64_t pmcr2;
+    uint64_t pmcr3;
+    uint64_t pmcr4;
+    uint64_t upmpcm;
 } hack_regs = {
     .apsts = 1,
+    .apctl = 2, // 8020
 };
 
 int hvf_get_registers(CPUState *cpu)
@@ -472,19 +525,19 @@ void hvf_arm_set_cpu_features_from_host(ARMCPU *cpu)
         int reg;
         uint64_t *val;
     } regs[] = {
-        { HV_SYS_REG_ID_AA64PFR0_EL1, &host_isar.id_aa64pfr0 },
-        { HV_SYS_REG_ID_AA64PFR1_EL1, &host_isar.id_aa64pfr1 },
-        { HV_SYS_REG_ID_AA64DFR0_EL1, &host_isar.id_aa64dfr0 },
-        { HV_SYS_REG_ID_AA64DFR1_EL1, &host_isar.id_aa64dfr1 },
-        { HV_SYS_REG_ID_AA64ISAR0_EL1, &host_isar.id_aa64isar0 },
-        { HV_SYS_REG_ID_AA64ISAR1_EL1, &host_isar.id_aa64isar1 },
-        { HV_SYS_REG_ID_AA64MMFR0_EL1, &host_isar.id_aa64mmfr0 },
-        { HV_SYS_REG_ID_AA64MMFR1_EL1, &host_isar.id_aa64mmfr1 },
-        { HV_SYS_REG_ID_AA64MMFR2_EL1, &host_isar.id_aa64mmfr2 },
+        { HV_FEATURE_REG_ID_AA64PFR0_EL1, &host_isar.id_aa64pfr0 },
+        { HV_FEATURE_REG_ID_AA64PFR1_EL1, &host_isar.id_aa64pfr1 },
+        { HV_FEATURE_REG_ID_AA64DFR0_EL1, &host_isar.id_aa64dfr0 },
+        { HV_FEATURE_REG_ID_AA64DFR1_EL1, &host_isar.id_aa64dfr1 },
+        { HV_FEATURE_REG_ID_AA64ISAR0_EL1, &host_isar.id_aa64isar0 },
+        { HV_FEATURE_REG_ID_AA64ISAR1_EL1, &host_isar.id_aa64isar1 },
+        { HV_FEATURE_REG_ID_AA64MMFR0_EL1, &host_isar.id_aa64mmfr0 },
+        { HV_FEATURE_REG_ID_AA64MMFR1_EL1, &host_isar.id_aa64mmfr1 },
+        { HV_FEATURE_REG_ID_AA64MMFR2_EL1, &host_isar.id_aa64mmfr2 },
     };
-    hv_vcpu_t fd;
-    hv_vcpu_exit_t *exit;
     int i;
+    uint64_t val;
+    hv_vcpu_config_t config;
 
     cpu->dtb_compatible = "arm,arm-v8";
     cpu->env.features = (1ULL << ARM_FEATURE_V8) |
@@ -493,17 +546,25 @@ void hvf_arm_set_cpu_features_from_host(ARMCPU *cpu)
                         (1ULL << ARM_FEATURE_PMU) |
                         (1ULL << ARM_FEATURE_GENERIC_TIMER);
 
-    /* We set up a small vcpu to extract host registers */
-
-    assert_hvf_ok(hv_vcpu_create(&fd, &exit, NULL));
+    config = hv_vcpu_config_create();
     for (i = 0; i < ARRAY_SIZE(regs); i++) {
-        assert_hvf_ok(hv_vcpu_get_sys_reg(fd, regs[i].reg, regs[i].val));
+        assert_hvf_ok(hv_vcpu_config_get_feature_reg(config, regs[i].reg, regs[i].val));
     }
-    assert_hvf_ok(hv_vcpu_get_sys_reg(fd, HV_SYS_REG_MIDR_EL1, &cpu->midr));
-    assert_hvf_ok(hv_vcpu_destroy(fd));
+
+    assert_hvf_ok(hv_vcpu_config_get_feature_reg(config, HV_FEATURE_REG_CLIDR_EL1, &val));
+    cpu->clidr = val;
+printf("CLIDR_EL1: %#llx\n", val);
+    assert_hvf_ok(hv_vcpu_config_get_feature_reg(config, HV_FEATURE_REG_CTR_EL0, &val));
+    cpu->ctr = val;
+printf("CTR_EL0: %#llx\n", val);
+    assert_hvf_ok(hv_vcpu_config_get_feature_reg(config, HV_FEATURE_REG_DCZID_EL0, &val));
+    cpu->dcz_blocksize = val;
+printf("DCZID_EL0: %#llx\n", val);
 
     cpu->isar = host_isar;
     cpu->reset_sctlr = 0x00c50078;
+
+    cpu->midr = 0x61000131;
 }
 
 void hvf_arch_vcpu_destroy(CPUState *cpu)
@@ -515,7 +576,7 @@ int hvf_arch_init_vcpu(CPUState *cpu)
     ARMCPU *arm_cpu = ARM_CPU(cpu);
     CPUARMState *env = &arm_cpu->env;
     uint32_t sregs_match_len = ARRAY_SIZE(hvf_sreg_match);
-    uint64_t pfr;
+    uint64_t pfr, val;
     hv_return_t ret;
     int i;
 
@@ -571,6 +632,8 @@ int hvf_arch_init_vcpu(CPUState *cpu)
                               &arm_cpu->isar.id_aa64mmfr0);
     assert_hvf_ok(ret);
 
+    hv_vcpu_get_sys_reg(cpu->hvf->fd, HV_SYS_REG_ID_AA64MMFR0_EL1, &val);
+
     return 0;
 }
 
@@ -614,14 +677,9 @@ static uint64_t hvf_sysreg_read_cp(CPUState *cpu, uint32_t reg)
 
 static uint64_t hvf_sysreg_read(CPUState *cpu, uint32_t reg)
 {
-    ARMCPU *arm_cpu = ARM_CPU(cpu);
     uint64_t val = 0;
 
     switch (reg) {
-    case SYSREG_CNTPCT_EL0:
-        val = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) /
-              gt_cntfrq_period_ns(arm_cpu);
-        break;
     case SYSREG_PMCCNTR_EL0:
         val = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         break;
@@ -649,6 +707,10 @@ static uint64_t hvf_sysreg_read(CPUState *cpu, uint32_t reg)
     case SYSREG_ICC_SGI0R_EL1:
     case SYSREG_ICC_SGI1R_EL1:
     case SYSREG_ICC_SRE_EL1:
+    case SYSREG_CNTPCT_EL0:
+    case SYSREG_CNTP_TVAL_EL0:
+    case SYSREG_CNTP_CVAL_EL0:
+    case SYSREG_CNTP_CTL_EL0:
         val = hvf_sysreg_read_cp(cpu, reg);
         break;
     case SYSREG_ICC_CTLR_EL1:
@@ -692,25 +754,52 @@ static uint64_t hvf_sysreg_read(CPUState *cpu, uint32_t reg)
     case SYSREG_HID16:
     case SYSREG_CYC_OVRD:
     case SYSREG_MAYBE_CPUIDX:
-    case SYSREG_PMC0:
-    case SYSREG_PMC1:
     case SYSREG_PMC2:
     case SYSREG_PMC3:
     case SYSREG_PMC4:
     case SYSREG_PMC5:
     case SYSREG_PMC6:
     case SYSREG_PMC7:
-    case SYSREG_PMCR0:
-    case SYSREG_PMCR1:
-    case SYSREG_PMCR2:
-    case SYSREG_PMCR3:
-    case SYSREG_PMCR4:
     case SYSREG_CYC_CFG:
     case SYSREG_UNKNOWN7:
     case SYSREG_VMSA_LOCKDOWN_EL1:
     case SYSREG_UNKNOWN_PPL1:
     case SYSREG_UNKNOWN_PPL2:
     case SYSREG_UNKNOWN_PAN1:
+    case SYSREG_UNKNOWN_PPL3:
+    case SYSREG_IPI_CR:
+    case SYSREG_IPI_RR_LOCAL:
+    case SYSREG_IPI_RR_GLOBAL:
+    case SYSREG_KTRR_LOCK_EL1:
+    case SYSREG_KTRR_LOWER_EL1:
+    case SYSREG_KTRR_UPPER_EL1:
+    case SYSREG_KTRR_UNKNOWN:
+    case SYSREG_APRR_MASK_EN_EL1:
+
+    case SYSREG_UPMCR0:
+    case SYSREG_UPMC8:
+    case SYSREG_UPMESR0:
+    case SYSREG_UPMC9:
+    case SYSREG_UPMC10:
+    case SYSREG_UPMECM0:
+    case SYSREG_UPMC11:
+    case SYSREG_UPMECM1:
+    case SYSREG_UPMC12:
+    case SYSREG_UPMC13:
+    case SYSREG_UPMSR:
+    case SYSREG_UPMC14:
+    case SYSREG_UPMC0:
+    case SYSREG_UPMC15:
+    case SYSREG_UPMC1:
+    case SYSREG_UPMECM2:
+    case SYSREG_UPMC2:
+    case SYSREG_UPMECM3:
+    case SYSREG_UPMC3:
+    case SYSREG_UPMC4:
+    case SYSREG_UPMESR1:
+    case SYSREG_UPMC5:
+    case SYSREG_UPMC6:
+    case SYSREG_UPMC7:
         printf("XNU sysreg read %08x (op0=%d op1=%d op2=%d "
                 "crn=%d crm=%d)\n", reg, (reg >> 20) & 0x3,
                 (reg >> 14) & 0x7, (reg >> 17) & 0x7,
@@ -723,6 +812,47 @@ static uint64_t hvf_sysreg_read(CPUState *cpu, uint32_t reg)
     case SYSREG_APCTL_EL1:
         val = hack_regs.apctl;
         printf("Read APCTL (%#llx)\n", hack_regs.apctl);
+        break;
+    case SYSREG_APRR0_EL1:
+        val = hack_regs.aprr0;
+//        printf("Read APRR0 (%#llx)\n", hack_regs.aprr0);
+        break;
+    case SYSREG_APRR1_EL1:
+        val = hack_regs.aprr1;
+//        printf("Read APRR1 (%#llx)\n", hack_regs.aprr1);
+        break;
+    case SYSREG_PMCR0:
+        val = hack_regs.pmcr0;
+//        printf("Read PMCR0 (%#llx)\n", hack_regs.pmcr0);
+        break;
+    case SYSREG_PMCR1:
+        val = hack_regs.pmcr1;
+        printf("Read PMCR1 (%#llx)\n", hack_regs.pmcr1);
+        break;
+    case SYSREG_PMCR2:
+        val = hack_regs.pmcr2;
+        printf("Read PMCR2 (%#llx)\n", hack_regs.pmcr2);
+        break;
+    case SYSREG_PMCR3:
+        val = hack_regs.pmcr3;
+        printf("Read PMCR3 (%#llx)\n", hack_regs.pmcr3);
+        break;
+    case SYSREG_PMCR4:
+        val = hack_regs.pmcr4;
+        printf("Read PMCR4 (%#llx)\n", hack_regs.pmcr4);
+        break;
+    case SYSREG_APRR_MASK_EL0:
+        val = hack_regs.aprr_mask_el0;
+//        printf("Read APRR_MASK_EL0 (%#llx)\n", hack_regs.aprr_mask_el0);
+        break;
+    case SYSREG_UPMPCM:
+        val = hack_regs.upmpcm;
+        printf("Read UPMPCM (%#llx)\n", hack_regs.upmpcm);
+        break;
+    case SYSREG_IPI_SR:
+    case SYSREG_PMC0:
+    case SYSREG_PMC1:
+        val = 0;
         break;
 
     default:
@@ -750,7 +880,7 @@ static void hvf_sysreg_write_cp(CPUState *cpu, uint32_t reg, uint64_t val)
         } else {
             CPREG_FIELD64(env, ri) = val;
         }
-        DPRINTF("vgic write to %s [val=%016llx]", ri->name, val);
+        printf("vgic write to %s [val=%016llx]", ri->name, val);
     }
 }
 
@@ -759,8 +889,6 @@ static void hvf_sysreg_write(CPUState *cpu, uint32_t reg, uint64_t val)
     ARMCPU *arm_cpu = ARM_CPU(cpu);
 
     switch (reg) {
-    case SYSREG_CNTPCT_EL0:
-        break;
     case SYSREG_ICC_AP0R0_EL1:
     case SYSREG_ICC_AP0R1_EL1:
     case SYSREG_ICC_AP0R2_EL1:
@@ -788,9 +916,14 @@ static void hvf_sysreg_write(CPUState *cpu, uint32_t reg, uint64_t val)
         break;
     case SYSREG_ICC_EOIR0_EL1:
     case SYSREG_ICC_EOIR1_EL1:
+    case SYSREG_CNTPCT_EL0:
+    case SYSREG_CNTP_TVAL_EL0:
+    case SYSREG_CNTP_CVAL_EL0:
+    case SYSREG_CNTP_CTL_EL0:
         hvf_sysreg_write_cp(cpu, reg, val);
         qemu_set_irq(arm_cpu->gt_timer_outputs[GTIMER_VIRT], 0);
         hv_vcpu_set_vtimer_mask(cpu->hvf->fd, false);
+        break;
 
     case SYSREG_UNKNOWN1:
     case SYSREG_UNKNOWN2:
@@ -824,6 +957,56 @@ static void hvf_sysreg_write(CPUState *cpu, uint32_t reg, uint64_t val)
     case SYSREG_HID14:
     case SYSREG_HID16:
     case SYSREG_CYC_OVRD:
+    case SYSREG_MAYBE_CPUIDX:
+    case SYSREG_PMC0:
+    case SYSREG_PMC1:
+    case SYSREG_PMC2:
+    case SYSREG_PMC3:
+    case SYSREG_PMC4:
+    case SYSREG_PMC5:
+    case SYSREG_PMC6:
+    case SYSREG_PMC7:
+    case SYSREG_CYC_CFG:
+    case SYSREG_UNKNOWN7:
+    case SYSREG_VMSA_LOCKDOWN_EL1:
+    case SYSREG_UNKNOWN_PPL1:
+    case SYSREG_UNKNOWN_PPL2:
+    case SYSREG_UNKNOWN_PAN1:
+    case SYSREG_UNKNOWN_PPL3:
+    case SYSREG_IPI_SR:
+    case SYSREG_IPI_CR:
+    case SYSREG_IPI_RR_LOCAL:
+    case SYSREG_IPI_RR_GLOBAL:
+    case SYSREG_KTRR_LOCK_EL1:
+    case SYSREG_KTRR_LOWER_EL1:
+    case SYSREG_KTRR_UPPER_EL1:
+    case SYSREG_KTRR_UNKNOWN:
+    case SYSREG_APRR_MASK_EN_EL1:
+
+    case SYSREG_UPMCR0:
+    case SYSREG_UPMC8:
+    case SYSREG_UPMESR0:
+    case SYSREG_UPMC9:
+    case SYSREG_UPMC10:
+    case SYSREG_UPMECM0:
+    case SYSREG_UPMC11:
+    case SYSREG_UPMECM1:
+    case SYSREG_UPMC12:
+    case SYSREG_UPMC13:
+    case SYSREG_UPMSR:
+    case SYSREG_UPMC14:
+    case SYSREG_UPMC0:
+    case SYSREG_UPMC15:
+    case SYSREG_UPMC1:
+    case SYSREG_UPMECM2:
+    case SYSREG_UPMC2:
+    case SYSREG_UPMECM3:
+    case SYSREG_UPMC3:
+    case SYSREG_UPMC4:
+    case SYSREG_UPMESR1:
+    case SYSREG_UPMC5:
+    case SYSREG_UPMC6:
+    case SYSREG_UPMC7:
         printf("XNU sysreg write %08x (op0=%d op1=%d op2=%d "
                 "crn=%d crm=%d)\n", reg, (reg >> 20) & 0x3,
                 (reg >> 14) & 0x7, (reg >> 17) & 0x7,
@@ -838,6 +1021,42 @@ static void hvf_sysreg_write(CPUState *cpu, uint32_t reg, uint64_t val)
         hack_regs.apctl = val;
         printf("Write APCTL (%#llx)\n", hack_regs.apctl);
         break;
+    case SYSREG_APRR0_EL1:
+        hack_regs.aprr0 = val;
+        printf("Write APRR0 (%#llx)\n", hack_regs.aprr0);
+        break;
+    case SYSREG_APRR1_EL1:
+        hack_regs.aprr1 = val;
+        printf("Write APRR1 (%#llx)\n", hack_regs.aprr1);
+        break;
+    case SYSREG_PMCR0:
+        hack_regs.pmcr0 = val;
+        printf("Write PMCR0 (%#llx)\n", hack_regs.pmcr0);
+        break;
+    case SYSREG_PMCR1:
+        hack_regs.pmcr1 = val;
+        printf("Write PMCR1 (%#llx)\n", hack_regs.pmcr1);
+        break;
+    case SYSREG_PMCR2:
+        hack_regs.pmcr2 = val;
+        printf("Write PMCR2 (%#llx)\n", hack_regs.pmcr2);
+        break;
+    case SYSREG_PMCR3:
+        hack_regs.pmcr3 = val;
+        printf("Write PMCR3 (%#llx)\n", hack_regs.pmcr3);
+        break;
+    case SYSREG_PMCR4:
+        hack_regs.pmcr4 = val;
+        printf("Write PMCR4 (%#llx)\n", hack_regs.pmcr4);
+        break;
+    case SYSREG_APRR_MASK_EL0:
+        hack_regs.aprr_mask_el0 = val;
+        printf("Write APRR_MASK_EL0 (%#llx)\n", hack_regs.aprr_mask_el0);
+        break;
+    case SYSREG_UPMPCM:
+        hack_regs.upmpcm = val;
+        printf("Write UPMPCM (%#llx)\n", hack_regs.upmpcm);
+        break;
 
     default:
         printf("unhandled sysreg write %08x (op0=%d op1=%d op2=%d "
@@ -848,11 +1067,22 @@ static void hvf_sysreg_write(CPUState *cpu, uint32_t reg, uint64_t val)
     }
 }
 
+static bool timer_masked;
 static int hvf_inject_interrupts(CPUState *cpu)
 {
-    if (cpu->interrupt_request & CPU_INTERRUPT_FIQ) {
-        DPRINTF("injecting FIQ");
+    ARMCPU *arm_cpu = ARM_CPU(cpu);
+    uint64_t cpsr = 0;
+
+    hv_vcpu_get_reg(cpu->hvf->fd, HV_REG_CPSR, &cpsr);
+
+    if ((cpu->interrupt_request & CPU_INTERRUPT_FIQ)) {
+        DPRINTF("injecting FIQ\n");
         hv_vcpu_set_pending_interrupt(cpu->hvf->fd, HV_INTERRUPT_TYPE_FIQ, true);
+        qemu_set_irq(arm_cpu->gt_timer_outputs[GTIMER_VIRT], 0);
+    } else if (timer_masked) {
+        /* XXX HACK to unmask the timer */
+        hv_vcpu_set_vtimer_mask(cpu->hvf->fd, false);
+        timer_masked = false;
     }
 
     if (cpu->interrupt_request & CPU_INTERRUPT_HARD) {
@@ -910,6 +1140,7 @@ int hvf_vcpu_exec(CPUState *cpu)
             /* This is the main one, handle below. */
             break;
         case HV_EXIT_REASON_VTIMER_ACTIVATED:
+            timer_masked = true;
             qemu_set_irq(arm_cpu->gt_timer_outputs[GTIMER_VIRT], 1);
             continue;
         case HV_EXIT_REASON_CANCELED:
@@ -929,13 +1160,16 @@ int hvf_vcpu_exec(CPUState *cpu)
             uint32_t srt = (syndrome >> 16) & 0x1f;
             uint64_t val = 0;
 
-            DPRINTF("data abort: [pc=0x%llx va=0x%016llx pa=0x%016llx isv=%x "
+if (!isv) {
+            printf("data abort: [pc=0x%llx va=0x%016llx pa=0x%016llx isv=%x "
                     "iswrite=%x s1ptw=%x len=%d srt=%d]\n",
                     env->pc, hvf_exit->exception.virtual_address,
                     hvf_exit->exception.physical_address, isv, iswrite,
                     s1ptw, len, srt);
 
-            assert(isv);
+            advance_pc = true;
+            break;
+}
 
             if (iswrite) {
                 val = hvf_get_reg(cpu, srt);
@@ -1002,6 +1236,7 @@ int hvf_vcpu_exec(CPUState *cpu)
         }
         case EC_WFX_TRAP:
             advance_pc = true;
+printf("XXX WF%c: irq=%x\n", (syndrome & WFX_IS_WFE) ? 'E' : 'I', cpu->interrupt_request & (CPU_INTERRUPT_HARD | CPU_INTERRUPT_FIQ));
             if (!(syndrome & WFX_IS_WFE) && !(cpu->interrupt_request &
                 (CPU_INTERRUPT_HARD | CPU_INTERRUPT_FIQ))) {
 

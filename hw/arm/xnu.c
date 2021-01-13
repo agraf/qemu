@@ -653,7 +653,20 @@ static void create_xnu_sb_hashes(XnuMachineState *vms)
     const char *node = "/chosen/secure-boot-hashes";
 
     qemu_fdt_add_subnode(fdt, node);
-    qemu_fdt_setprop_string(fdt, node, "system-volume-auth-blob", "3EBEC1BD-7208-4BCC-8F5F-89FCFC5");
+    qemu_fdt_setprop_cells(fdt, node, "system-volume-auth-blob",
+        0x01, 0x02, 0x03, 0x04,
+        0x11, 0x12, 0x13, 0x14,
+        0x21, 0x22, 0x23, 0x24,
+        0x31, 0x32, 0x33, 0x34,
+        0x41, 0x42, 0x43, 0x44,
+        0x51, 0x52, 0x53, 0x54,
+        0x61, 0x62, 0x63, 0x64,
+        0x71, 0x72, 0x73, 0x74,
+        0x81, 0x82, 0x83, 0x84,
+        0x91, 0x92, 0x93, 0x94,
+        0xa1, 0xa2, 0xa3, 0xa4,
+        0xb1, 0xb2, 0xb3, 0xb4,
+        0xc1, 0xc2, 0xc3, 0xc4);
 }
 
 static void create_xnu_asmb(XnuMachineState *vms)
@@ -662,7 +675,7 @@ static void create_xnu_asmb(XnuMachineState *vms)
     const char *node = "/chosen/asmb";
 
     qemu_fdt_add_subnode(fdt, node);
-    qemu_fdt_setprop_u64(fdt, node, "lp-sip0", 0x800);
+    qemu_fdt_setprop_u64(fdt, node, "lp-sip0", 0x810);
     qemu_fdt_setprop_cell(fdt, node, "lp-sip1", 1);
     qemu_fdt_setprop_cell(fdt, node, "lp-sip2", 1);
 }
@@ -724,13 +737,21 @@ static void create_xnu_chosen(XnuMachineState *vms)
     qemu_fdt_setprop_u64(fdt, node, "unique-chip-id", 1);
     qemu_fdt_setprop_cell(fdt, node, "chip-id", 2);
     qemu_fdt_setprop_cell(fdt, node, "internal-use-only-unit", 1);
-//    qemu_fdt_setprop_string(fdt, node, "boot-uuid", "3EBEC1BD-7208-4BCC-8F5F-89FCFC5A3960");
-    qemu_fdt_setprop_string(fdt, node, "boot-uuid", "31339EBB-B41E-43F3-81F3-5FEE54864C25");
-    qemu_fdt_setprop_string(fdt, node, "root-snapshot-name", "com.apple.os.update-1CACCA8B9167E48660AF1212F25BE50BEA7E29C025BADFC0801A643798DFE322");
+    qemu_fdt_setprop_string(fdt, node, "apfs-preboot-uuid", "C8BC2D02-69CB-40CE-8959-9B7E32CDDDA6");
+    qemu_fdt_setprop_string(fdt, node, "boot-uuid", "9B7CDBAB-ECF3-4CA5-9EC1-ABF26E1EB73B"); /* VolGroupUUID */
+    // qemu_fdt_setprop_string(fdt, node, "boot-uuid", "2B59C625-4847-4BCC-8E4D-FFC02A39693E"); /* UUID */
+
+/*
+  |   `object 0xfffffe166d63b360, vt 0xfffffe0009f586a8 <vtable for OSSymbol>, retain count 11, container retain 11` UUID = `object 0xfffffe166d63bcc0, vt 0xfffffe0009f586a8 <vtable for OSSymbol>, retain count 1, container retain 1` 2B59C625-4847-4BCC-8E4D-FFC02A39693E
+  |   `object 0xfffffe166d63b918, vt 0xfffffe0009f586a8 <vtable for OSSymbol>, retain count 6, container retain 6` CaseSensitive = `object 0xfffffe2336d55fe0, vt 0xfffffe0009f558d8 <vtable for OSBoolean>, retain count 1, container retain 0` No
+  |   `object 0xfffffe166d6388a0, vt 0xfffffe0009f586a8 <vtable for OSSymbol>, retain count 6, container retain 6` VolGroupUUID = `object 0xfffffe166d6388b8, vt 0xfffffe0009f586a8 <vtable for OSSymbol>, retain count 3, container retain 3` 9B7CDBAB-ECF3-4CA5-9EC1-ABF26E1EB73B
+*/
+
+    qemu_fdt_setprop_string(fdt, node, "root-snapshot-name", "agraf.test");
     create_xnu_lock_regs(vms);
     create_xnu_memory_map(vms);
     create_xnu_sb_hashes(vms);
-    if (0) create_xnu_asmb(vms);
+    create_xnu_asmb(vms);
 }
 
 static void create_xnu_options(XnuMachineState *vms)
