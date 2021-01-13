@@ -84,6 +84,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(AICState, AIC)
 #define kAICExtIntShift                 (5)
 #define kAICExtIntMask                  (0x1F)
 
+//#define DPRINTF(...) printf(__VA_ARGS__)
+#define DPRINTF(...) do { } while(0)
+
 /* Update interrupts.  */
 static void aic_update(AICState *s)
 {
@@ -100,7 +103,7 @@ static void aic_set_irq(void *opaque, int irq, int level)
     AICState *s = opaque;
 
 if (level) {
-printf("XXX %s:%d irq=%d level=%d\n", __func__, __LINE__, irq, level); 
+DPRINTF("XXX %s:%d irq=%d level=%d\n", __func__, __LINE__, irq, level); 
 }
 
     (void)s;
@@ -126,10 +129,10 @@ static uint64_t aic_read(void *opaque, hwaddr offset, unsigned size)
         }
         break;
     default:
-        printf("%s: Bad offset %"HWADDR_PRIx"\n", __func__, offset);
+        DPRINTF("%s: Bad offset %"HWADDR_PRIx"\n", __func__, offset);
     }
 
-    printf("%s: read(%"HWADDR_PRIx") = %"PRIx64"\n", __func__, offset, res);
+    DPRINTF("%s: read(%"HWADDR_PRIx") = %"PRIx64"\n", __func__, offset, res);
     return res;
 }
 
@@ -138,7 +141,7 @@ static void aic_write(void *opaque, hwaddr offset, uint64_t val,
 {
     AICState *s = opaque;
 
-    printf("%s: write(%"HWADDR_PRIx ", %"PRIx64")\n", __func__, offset, val);
+    DPRINTF("%s: write(%"HWADDR_PRIx ", %"PRIx64")\n", __func__, offset, val);
 
     switch (offset) {
     case 0xc000: /* MSI window */
@@ -147,7 +150,7 @@ static void aic_write(void *opaque, hwaddr offset, uint64_t val,
         }
         break;
     default:
-        printf("%s: Bad offset %"HWADDR_PRIx"\n", __func__, offset);
+        DPRINTF("%s: Bad offset %"HWADDR_PRIx"\n", __func__, offset);
         break;
     }
 

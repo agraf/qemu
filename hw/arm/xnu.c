@@ -675,7 +675,7 @@ static void create_xnu_asmb(XnuMachineState *vms)
     const char *node = "/chosen/asmb";
 
     qemu_fdt_add_subnode(fdt, node);
-    qemu_fdt_setprop_u64(fdt, node, "lp-sip0", 0x810);
+    qemu_fdt_setprop_u64(fdt, node, "lp-sip0", 0x800); /* 0x10 is apple internal */
     qemu_fdt_setprop_cell(fdt, node, "lp-sip1", 1);
     qemu_fdt_setprop_cell(fdt, node, "lp-sip2", 1);
 }
@@ -737,7 +737,7 @@ static void create_xnu_chosen(XnuMachineState *vms)
     qemu_fdt_setprop_u64(fdt, node, "unique-chip-id", 1);
     qemu_fdt_setprop_cell(fdt, node, "chip-id", 2);
     qemu_fdt_setprop_cell(fdt, node, "internal-use-only-unit", 1);
-    qemu_fdt_setprop_string(fdt, node, "apfs-preboot-uuid", "C8BC2D02-69CB-40CE-8959-9B7E32CDDDA6");
+    qemu_fdt_setprop_string(fdt, node, "apfs-preboot-uuid", "9B7CDBAB-ECF3-4CA5-9EC1-ABF26E1EB73B");
     qemu_fdt_setprop_string(fdt, node, "boot-uuid", "9B7CDBAB-ECF3-4CA5-9EC1-ABF26E1EB73B"); /* VolGroupUUID */
     // qemu_fdt_setprop_string(fdt, node, "boot-uuid", "2B59C625-4847-4BCC-8E4D-FFC02A39693E"); /* UUID */
 
@@ -747,7 +747,9 @@ static void create_xnu_chosen(XnuMachineState *vms)
   |   `object 0xfffffe166d6388a0, vt 0xfffffe0009f586a8 <vtable for OSSymbol>, retain count 6, container retain 6` VolGroupUUID = `object 0xfffffe166d6388b8, vt 0xfffffe0009f586a8 <vtable for OSSymbol>, retain count 3, container retain 3` 9B7CDBAB-ECF3-4CA5-9EC1-ABF26E1EB73B
 */
 
+#if 0 /* apfs does not accept explicit snapshot naming without ARV */
     qemu_fdt_setprop_string(fdt, node, "root-snapshot-name", "agraf.test");
+#endif
     create_xnu_lock_regs(vms);
     create_xnu_memory_map(vms);
     create_xnu_sb_hashes(vms);

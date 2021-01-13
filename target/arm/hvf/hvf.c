@@ -1027,7 +1027,7 @@ static void hvf_sysreg_write(CPUState *cpu, uint32_t reg, uint64_t val)
         break;
     case SYSREG_APRR1_EL1:
         hack_regs.aprr1 = val;
-        printf("Write APRR1 (%#llx)\n", hack_regs.aprr1);
+//        printf("Write APRR1 (%#llx)\n", hack_regs.aprr1);
         break;
     case SYSREG_PMCR0:
         hack_regs.pmcr0 = val;
