@@ -644,6 +644,9 @@ static void create_xnu_memory_map(XnuMachineState *vms)
     /* XXX This needs to be synchronized with the phys and virt load
      *     addrs of the boot_args struct */
     qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop_sized_cells(vms->fdt, node, "DeviceTree",
+                                 2, vms->memmap[VIRT_MEM].base + 0x6000000,
+                                 2, 0x80000);
     qemu_fdt_setprop_sized_cells(vms->fdt, node, "TrustCache",
                                  2, vms->memmap[VIRT_MEM].base + 0x7004000 - 0x64000,
                                  2, 0x64000);
@@ -671,13 +674,36 @@ static void create_xnu_sb_hashes(XnuMachineState *vms)
         0xc1, 0xc2, 0xc3, 0xc4);
 }
 
+
+#define CSR_ALLOW_UNTRUSTED_KEXTS               (1 << 0)
+#define CSR_ALLOW_UNRESTRICTED_FS               (1 << 1)
+#define CSR_ALLOW_TASK_FOR_PID                  (1 << 2)
+#define CSR_ALLOW_KERNEL_DEBUGGER               (1 << 3)
+#define CSR_ALLOW_APPLE_INTERNAL                (1 << 4)
+#define CSR_ALLOW_DESTRUCTIVE_DTRACE    (1 << 5) /* name deprecated */
+#define CSR_ALLOW_UNRESTRICTED_DTRACE   (1 << 5)
+#define CSR_ALLOW_UNRESTRICTED_NVRAM    (1 << 6)
+#define CSR_ALLOW_DEVICE_CONFIGURATION  (1 << 7)
+#define CSR_ALLOW_ANY_RECOVERY_OS       (1 << 8)
+#define CSR_ALLOW_UNAPPROVED_KEXTS      (1 << 9)
+#define CSR_ALLOW_EXECUTABLE_POLICY_OVERRIDE    (1 << 10)
+#define CSR_ALLOW_ROOTFS_MODIFICATIONS  (1 << 11)
+
 static void create_xnu_asmb(XnuMachineState *vms)
 {
     void *fdt = vms->fdt;
     const char *node = "/chosen/asmb";
 
     qemu_fdt_add_subnode(fdt, node);
-    qemu_fdt_setprop_u64(fdt, node, "lp-sip0", 0x810); /* 0x10 is apple internal */
+    qemu_fdt_setprop_u64(fdt, node, "lp-sip0", CSR_ALLOW_UNTRUSTED_KEXTS |
+                                               CSR_ALLOW_UNRESTRICTED_FS |
+                                               CSR_ALLOW_TASK_FOR_PID |
+                                               CSR_ALLOW_APPLE_INTERNAL |
+                                               CSR_ALLOW_KERNEL_DEBUGGER |
+                                               CSR_ALLOW_UNRESTRICTED_DTRACE |
+                                               CSR_ALLOW_UNRESTRICTED_NVRAM |
+                                               CSR_ALLOW_UNAPPROVED_KEXTS |
+                                               CSR_ALLOW_ROOTFS_MODIFICATIONS);
     qemu_fdt_setprop_cell(fdt, node, "lp-sip1", 1);
     qemu_fdt_setprop_cell(fdt, node, "lp-sip2", 1);
 }
@@ -749,6 +775,9 @@ static void create_xnu_chosen(XnuMachineState *vms)
   |   `object 0xfffffe166d6388a0, vt 0xfffffe0009f586a8 <vtable for OSSymbol>, retain count 6, container retain 6` VolGroupUUID = `object 0xfffffe166d6388b8, vt 0xfffffe0009f586a8 <vtable for OSSymbol>, retain count 3, container retain 3` 9B7CDBAB-ECF3-4CA5-9EC1-ABF26E1EB73B
 */
 
+    qemu_fdt_setprop_cell(fdt, node, "ephemeral-storage", 0);
+    qemu_fdt_setprop_string(fdt, node, "system-firmware-version", "GrafBoot-0.1");
+
 #if 0 /* apfs does not accept explicit snapshot naming without ARV */
     qemu_fdt_setprop_string(fdt, node, "root-snapshot-name", "agraf.test");
 #endif
@@ -809,6 +838,36 @@ static void create_xnu_defaults(XnuMachineState *vms)
     qemu_fdt_setprop(fdt, node, "pmap-io-ranges", ranges, sizeof(ranges));
 }
 
+static void create_xnu_product(XnuMachineState *vms)
+{
+    void *fdt = vms->fdt;
+    const char *node = "/product";
+
+    qemu_fdt_add_subnode(fdt, node);
+    qemu_fdt_setprop_cell(fdt, node, "display-mirroring", 1);
+    qemu_fdt_setprop_cell(fdt, node, "sandman-support", 0);
+    qemu_fdt_setprop_cell(fdt, node, "builtin-battery", 0);
+    qemu_fdt_setprop_cell(fdt, node, "udid-version", 2);
+    qemu_fdt_setprop_cell(fdt, node, "single-stage-boot", 1);
+    qemu_fdt_setprop_cell(fdt, node, "device-perf-memory-class", 0x10);
+    qemu_fdt_setprop_cell(fdt, node, "allow-hactivation", 0);
+    qemu_fdt_setprop_cell(fdt, node, "public-key-accelerator", 0);
+    qemu_fdt_setprop_cell(fdt, node, "dual-iboot-support", 1);
+    qemu_fdt_setprop_cell(fdt, node, "ptp-large-files", 1);
+    qemu_fdt_setprop_cell(fdt, node, "atomic-firmware-update-support", 0);
+    qemu_fdt_setprop_cell(fdt, node, "lockdown-certtype", 1);
+    qemu_fdt_setprop_cell(fdt, node, "upgradeable-memory", 1);
+    qemu_fdt_setprop_cell(fdt, node, "allow-32bit-apps", 1);
+    qemu_fdt_setprop_cells(fdt, node, "product-id", 1, 2, 3, 4, 5);
+    qemu_fdt_setprop_string(fdt, node, "product-soc-name", "Apple M1");
+    qemu_fdt_setprop_string(fdt, node, "product-description", "Mac mini (M1, 2020)");
+    qemu_fdt_setprop_string(fdt, node, "product-name", "Mac mini (M1, 2020)");
+    qemu_fdt_setprop_string(fdt, node, "mobiledevice-min-ver", "0");
+    qemu_fdt_setprop_string(fdt, node, "compatible-app-variant", "MacFamily20,1");
+    qemu_fdt_setprop_string(fdt, node, "compatible-device-fallback", "iPad8,6");
+    qemu_fdt_setprop_string(fdt, node, "graphics-featureset-class", "GLES2,0");
+}
+
 static void create_fdt(XnuMachineState *vms)
 {
     void *fdt = create_device_tree(&vms->fdt_size);
@@ -825,12 +884,17 @@ static void create_fdt(XnuMachineState *vms)
     qemu_fdt_setprop_cell(fdt, "/", "#address-cells", 0x2);
     qemu_fdt_setprop_cell(fdt, "/", "#size-cells", 0x2);
 
+    qemu_fdt_setprop_string(fdt, "/", "model", "Macmini9,1");
+    qemu_fdt_setprop_string(fdt, "/", "target-type", "J274");
+    qemu_fdt_setprop_cells(fdt, "/", "serial-number", 1, 0, 0, 0, 0, 0, 0, 0);
+
     /* /chosen must exist for load_dtb to fill in necessary properties later */
     qemu_fdt_add_subnode(fdt, "/chosen");
     create_kaslr_seed(vms, "/chosen");
     create_xnu_chosen(vms);
     create_xnu_options(vms);
     create_xnu_defaults(vms);
+    create_xnu_product(vms);
 }
 
 static void fdt_add_cpu_nodes(const XnuMachineState *vms)

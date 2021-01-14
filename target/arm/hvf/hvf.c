@@ -774,7 +774,6 @@ static uint64_t hvf_sysreg_read(CPUState *cpu, uint32_t reg)
     case SYSREG_KTRR_LOWER_EL1:
     case SYSREG_KTRR_UPPER_EL1:
     case SYSREG_KTRR_UNKNOWN:
-    case SYSREG_APRR_MASK_EN_EL1:
 
     case SYSREG_UPMCR0:
     case SYSREG_UPMC8:
@@ -805,13 +804,17 @@ static uint64_t hvf_sysreg_read(CPUState *cpu, uint32_t reg)
                 (reg >> 14) & 0x7, (reg >> 17) & 0x7,
                 (reg >> 10) & 0xf, (reg >> 1) & 0xf);
         break;
+
+    case SYSREG_APRR_MASK_EN_EL1:
+        break;
+
     case SYSREG_APSTS_EL1:
         val = hack_regs.apsts;
         printf("Read APSTS (%#llx)\n", hack_regs.apsts);
         break;
     case SYSREG_APCTL_EL1:
         val = hack_regs.apctl;
-        printf("Read APCTL (%#llx)\n", hack_regs.apctl);
+//        printf("Read APCTL (%#llx)\n", hack_regs.apctl);
         break;
     case SYSREG_APRR0_EL1:
         val = hack_regs.aprr0;
@@ -981,7 +984,6 @@ static void hvf_sysreg_write(CPUState *cpu, uint32_t reg, uint64_t val)
     case SYSREG_KTRR_LOWER_EL1:
     case SYSREG_KTRR_UPPER_EL1:
     case SYSREG_KTRR_UNKNOWN:
-    case SYSREG_APRR_MASK_EN_EL1:
 
     case SYSREG_UPMCR0:
     case SYSREG_UPMC8:
@@ -1013,17 +1015,20 @@ static void hvf_sysreg_write(CPUState *cpu, uint32_t reg, uint64_t val)
                 (reg >> 10) & 0xf, (reg >> 1) & 0xf);
         break;
 
+    case SYSREG_APRR_MASK_EN_EL1:
+        break;
+
     case SYSREG_APSTS_EL1:
         hack_regs.apsts = val;
         printf("Write APSTS (%#llx)\n", hack_regs.apsts);
         break;
     case SYSREG_APCTL_EL1:
         hack_regs.apctl = val;
-        printf("Write APCTL (%#llx)\n", hack_regs.apctl);
+//        printf("Write APCTL (%#llx)\n", hack_regs.apctl);
         break;
     case SYSREG_APRR0_EL1:
         hack_regs.aprr0 = val;
-        printf("Write APRR0 (%#llx)\n", hack_regs.aprr0);
+//        printf("Write APRR0 (%#llx)\n", hack_regs.aprr0);
         break;
     case SYSREG_APRR1_EL1:
         hack_regs.aprr1 = val;
@@ -1231,6 +1236,12 @@ if (!isv) {
                 hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_CPSR, val);
             }
 }
+#endif
+
+#if 1
+            /* XXX hack to force normal memory mode for all accesses */
+            val = -1;
+            hv_vcpu_set_sys_reg(cpu->hvf->fd, HV_SYS_REG_MAIR_EL1, val);
 #endif
 
             advance_pc = true;
