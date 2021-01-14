@@ -80,6 +80,8 @@
 #include "qemu/guest-random.h"
 #include "hw/char/serial.h"
 
+#include "m1.trustcache.inc"
+
 #define PHANDLE_AIC		0x42
 #define PHANDLE_DART		0x43
 #define PHANDLE_DART_SLOT0	0x44
@@ -643,8 +645,8 @@ static void create_xnu_memory_map(XnuMachineState *vms)
      *     addrs of the boot_args struct */
     qemu_fdt_add_subnode(fdt, node);
     qemu_fdt_setprop_sized_cells(vms->fdt, node, "TrustCache",
-                                 2, vms->memmap[VIRT_MEM].base + 0x7000000,
-                                 2, 0x4000);
+                                 2, vms->memmap[VIRT_MEM].base + 0x7004000 - 0x64000,
+                                 2, 0x64000);
 }
 
 static void create_xnu_sb_hashes(XnuMachineState *vms)
@@ -675,7 +677,7 @@ static void create_xnu_asmb(XnuMachineState *vms)
     const char *node = "/chosen/asmb";
 
     qemu_fdt_add_subnode(fdt, node);
-    qemu_fdt_setprop_u64(fdt, node, "lp-sip0", 0x800); /* 0x10 is apple internal */
+    qemu_fdt_setprop_u64(fdt, node, "lp-sip0", 0x810); /* 0x10 is apple internal */
     qemu_fdt_setprop_cell(fdt, node, "lp-sip1", 1);
     qemu_fdt_setprop_cell(fdt, node, "lp-sip2", 1);
 }
@@ -1439,6 +1441,9 @@ void xnu_machine_done(Notifier *notifier, void *data)
         exit(1);
     }
     qemu_register_reset(apcie_enumerate, vms);
+
+printf("Writing %d bytes of TrustCache\n", sizeof(m1_trustcache_bin));
+    cpu_physical_memory_write(vms->memmap[VIRT_MEM].base + 0x7004000 - 0x64000, m1_trustcache_bin, sizeof(m1_trustcache_bin));
 }
 
 static uint64_t virt_cpu_mp_affinity(XnuMachineState *vms, int idx)

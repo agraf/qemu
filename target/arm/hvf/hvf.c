@@ -1215,6 +1215,7 @@ if (!isv) {
                 hvf_sysreg_write(cpu, reg, val);
             }
 
+#if 0
 {
             uint64_t tmp_pc;
             flush_cpu_state(cpu);
@@ -1230,6 +1231,7 @@ if (!isv) {
                 hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_CPSR, val);
             }
 }
+#endif
 
             advance_pc = true;
             break;
@@ -1297,6 +1299,7 @@ printf("XXX WF%c: irq=%x\n", (syndrome & WFX_IS_WFE) ? 'E' : 'I', cpu->interrupt
             }
             env->pc += 4;
             break;
+#if 0
         case EC_SOFTWARESTEP: {
             uint64_t val = 0;
             uint64_t tmp_pc;
@@ -1312,6 +1315,7 @@ printf("XXX WF%c: irq=%x\n", (syndrome & WFX_IS_WFE) ? 'E' : 'I', cpu->interrupt
 
             break;
         }
+#endif
         default:
             cpu_synchronize_state(cpu);
             DPRINTF("exit: %llx [ec=0x%x pc=0x%llx]", syndrome, ec, env->pc);
