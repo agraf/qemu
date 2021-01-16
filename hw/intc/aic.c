@@ -19,6 +19,7 @@ typedef struct AICState {
     qemu_irq irq;
     MemoryRegion iomem;
 
+    uint64_t glb_cfg;
     DECLARE_BITMAP(msi_pending, AIC_MAX_MSI);
 } AICState;
 
@@ -95,6 +96,10 @@ static void aic_update(AICState *s)
     /* MSI pending? Fire IRQ! */
     set = set || !bitmap_empty(s->msi_pending, AIC_MAX_MSI);
 
+    if (!(s->glb_cfg & 0x700000)) {
+        set = false;
+    }
+
     qemu_set_irq(s->irq, set);
 }
 
@@ -102,13 +107,11 @@ static void aic_set_irq(void *opaque, int irq, int level)
 {
     AICState *s = opaque;
 
-if (level) {
-DPRINTF("XXX %s:%d irq=%d level=%d\n", __func__, __LINE__, irq, level); 
-}
-
-    (void)s;
-    (void)irq;
-    (void)level;
+    /* Let's assume everything is edge based for now */
+    if (level && (s->glb_cfg & 0x700000)) {
+        set_bit(irq + 0x10, s->msi_pending);
+        aic_update(s);
+    }
 }
 
 static uint64_t aic_read(void *opaque, hwaddr offset, unsigned size)
@@ -126,7 +129,11 @@ static uint64_t aic_read(void *opaque, hwaddr offset, unsigned size)
             uint64_t irq = find_first_bit(s->msi_pending, AIC_MAX_MSI);
             res = (kAICIackVecTypeExtInt << 16) | irq;
             clear_bit(irq, s->msi_pending);
+            aic_update(s);
         }
+        break;
+    case kAICGlbCfg:
+        res = s->glb_cfg;
         break;
     default:
         DPRINTF("%s: Bad offset %"HWADDR_PRIx"\n", __func__, offset);
@@ -148,6 +155,9 @@ static void aic_write(void *opaque, hwaddr offset, uint64_t val,
         if (val < AIC_MAX_MSI) {
             set_bit(val, s->msi_pending);
         }
+        break;
+    case kAICGlbCfg:
+        s->glb_cfg = val;
         break;
     default:
         DPRINTF("%s: Bad offset %"HWADDR_PRIx"\n", __func__, offset);

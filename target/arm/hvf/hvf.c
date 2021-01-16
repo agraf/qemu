@@ -1165,16 +1165,61 @@ int hvf_vcpu_exec(CPUState *cpu)
             uint32_t srt = (syndrome >> 16) & 0x1f;
             uint64_t val = 0;
 
-if (!isv) {
-            printf("data abort: [pc=0x%llx va=0x%016llx pa=0x%016llx isv=%x "
-                    "iswrite=%x s1ptw=%x len=%d srt=%d]\n",
-                    env->pc, hvf_exit->exception.virtual_address,
-                    hvf_exit->exception.physical_address, isv, iswrite,
-                    s1ptw, len, srt);
+            if (!isv) {
+                uint32_t insn = 0;
 
-            advance_pc = true;
-            break;
-}
+                cpu_synchronize_state(cpu);
+                if (cpu_memory_rw_debug(cpu, env->pc, &insn, sizeof(insn), false) < 0) {
+                    error_report("Cannot access instruction at pc=0x%llx [va=0x%016llx pa=0x%016llx]",
+                                 env->pc, hvf_exit->exception.virtual_address, hvf_exit->exception.physical_address);
+                    abort();
+                }
+
+                if (extract32(insn, 25, 7) == 0x54) {
+                    /* LDP / STP */
+                    int rt = extract32(insn, 0, 5);
+                    int rt2 = extract32(insn, 10, 5);
+                    int index = extract32(insn, 23, 2);
+
+                    if (index == 1) {
+                        printf("XXX LDP/STP with post index\n");
+                        break;
+                    }
+
+                    if (iswrite) {
+                        cpu_physical_memory_write(hvf_exit->exception.physical_address, &env->xregs[rt], 8);
+                        cpu_physical_memory_write(hvf_exit->exception.physical_address + 8, &env->xregs[rt2], 8);
+                    } else {
+                        cpu_physical_memory_read(hvf_exit->exception.physical_address, &env->xregs[rt], 8);
+                        cpu_physical_memory_read(hvf_exit->exception.physical_address + 8, &env->xregs[rt2], 8);
+                    }
+
+                   advance_pc = true;
+                } else if (extract32(insn, 21, 11) == 0x1c2) {
+                    /* 8-bit load with index */
+                    int rn = extract32(insn, 5, 5);
+                    int imm9 = sextract32(insn, 12, 9);
+                    int idx = extract32(insn, 10, 2);
+                    int rt = extract32(insn, 0, 5);
+
+                    if (idx != 1) {
+                        printf("XXX LDRB without post index\n");
+                        break;
+                    }
+
+                    env->xregs[rt] = 0;
+                    cpu_physical_memory_read(hvf_exit->exception.physical_address, &env->xregs[rt], 1);
+                    env->xregs[rn] += imm9;
+                    advance_pc = true;
+                } else {
+                    printf("data abort: [pc=0x%llx va=0x%016llx pa=0x%016llx isv=%x "
+                            "iswrite=%x s1ptw=%x len=%d srt=%d insn=%08x]\n",
+                            env->pc, hvf_exit->exception.virtual_address,
+                            hvf_exit->exception.physical_address, isv, iswrite,
+                            s1ptw, len, srt, insn);
+                }
+                break;
+            }
 
             if (iswrite) {
                 val = hvf_get_reg(cpu, srt);

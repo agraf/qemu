@@ -118,6 +118,11 @@ enum {
     VIRT_UART,
     VIRT_RTC,
     VIRT_FW_CFG,
+    VIRT_SEP,
+    VIRT_SEP_1,
+    VIRT_SEP_2,
+    VIRT_SEP_3,
+    VIRT_SEP_4,
     VIRT_PCIE,
     VIRT_PCIE_1,
     VIRT_PCIE_2,
@@ -311,6 +316,7 @@ static const MemMapEntry base_memmap[] = {
     [VIRT_AIC] =                { 0x02000000, 0x0000d000 },
     [VIRT_AIC_TIMEBASE] =       { 0x02010000, 0x00001000 },
     [VIRT_MCC] =                { 0x02100000, 0x00400000 },
+    [VIRT_SEP] =                { 0x03000000, 0x01400000 },
     [VIRT_CPUPERIPHS] =         { 0x08100000, 0x00020000 },
     [VIRT_UART] =               { 0x09000000, 0x00001000 },
     [VIRT_RTC] =                { 0x09010000, 0x00001000 },
@@ -327,12 +333,16 @@ static const MemMapEntry base_memmap[] = {
 };
 
 static const int a15irqmap[] = {
-    [VIRT_UART] = 1,
-    [VIRT_RTC] = 2,
-    [VIRT_PCIE_1] = 3,
-    [VIRT_PCIE_2] = 4,
-    [VIRT_PCIE_3] = 5,
-    [VIRT_DART] = 6,
+    [VIRT_UART]   = 0x01,
+    [VIRT_RTC]    = 0x02,
+    [VIRT_PCIE_1] = 0x03,
+    [VIRT_PCIE_2] = 0x04,
+    [VIRT_PCIE_3] = 0x05,
+    [VIRT_DART]   = 0x06,
+    [VIRT_SEP_1]  = 0x07,
+    [VIRT_SEP_2]  = 0x08,
+    [VIRT_SEP_3]  = 0x09,
+    [VIRT_SEP_4]  = 0x0a,
 };
 
 static const char *valid_cpus[] = {
@@ -650,6 +660,9 @@ static void create_xnu_memory_map(XnuMachineState *vms)
     qemu_fdt_setprop_sized_cells(vms->fdt, node, "TrustCache",
                                  2, vms->memmap[VIRT_MEM].base + 0x7004000 - 0x64000,
                                  2, 0x64000);
+    qemu_fdt_setprop_sized_cells(vms->fdt, node, "SEPFW",
+                                 2, vms->memmap[VIRT_MEM].base + 0x7004000 - 0x65000,
+                                 2, 0x1000);
 }
 
 static void create_xnu_sb_hashes(XnuMachineState *vms)
@@ -777,6 +790,8 @@ static void create_xnu_chosen(XnuMachineState *vms)
 
     qemu_fdt_setprop_cell(fdt, node, "ephemeral-storage", 0);
     qemu_fdt_setprop_string(fdt, node, "system-firmware-version", "GrafBoot-0.1");
+    qemu_fdt_setprop_cell(fdt, node, "disable-transport-rm", 1);
+    qemu_fdt_setprop_cell(vms->fdt, node, "sepfw-load-at-boot", 0);
 
 #if 0 /* apfs does not accept explicit snapshot naming without ARV */
     qemu_fdt_setprop_string(fdt, node, "root-snapshot-name", "agraf.test");
@@ -1031,6 +1046,80 @@ static void create_aic_tb(XnuMachineState *vms)
     /* XXX aic-timebase */
 }
 
+static void create_sep(XnuMachineState *vms)
+{
+    const char *nodename = "/arm-io/sep";
+    hwaddr arm_io = vms->memmap[VIRT_ARM_IO].base;
+    hwaddr base = vms->memmap[VIRT_SEP].base;
+    DeviceState *dev = qdev_new("sep");
+    SysBusDevice *s = SYS_BUS_DEVICE(dev);
+
+    sysbus_realize_and_unref(s, &error_fatal);
+
+    sysbus_connect_irq(s, 0, qdev_get_gpio_in(vms->aic, vms->irqmap[VIRT_SEP_1]));
+    sysbus_connect_irq(s, 1, qdev_get_gpio_in(vms->aic, vms->irqmap[VIRT_SEP_2]));
+    sysbus_connect_irq(s, 2, qdev_get_gpio_in(vms->aic, vms->irqmap[VIRT_SEP_3]));
+    sysbus_connect_irq(s, 3, qdev_get_gpio_in(vms->aic, vms->irqmap[VIRT_SEP_4]));
+
+    memory_region_add_subregion(get_system_memory(), base,
+                                sysbus_mmio_get_region(s, 0));
+
+    memory_region_add_subregion(get_system_memory(), base + 0x70000,
+                                sysbus_mmio_get_region(s, 1));
+
+    memory_region_add_subregion(get_system_memory(), base + 0xd0000,
+                                sysbus_mmio_get_region(s, 2));
+
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible",
+                            "iop-sep,ascwrap-v4");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "sep");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "role", "SEP");
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, base - arm_io, 2, 0x6c000,
+                                 2, base - arm_io + 0x70000, 2, 0x60000);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupt-parent", PHANDLE_AIC);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "interrupts",
+                           0x10 + vms->irqmap[VIRT_SEP_1],
+                           0x10 + vms->irqmap[VIRT_SEP_2],
+                           0x10 + vms->irqmap[VIRT_SEP_3],
+                           0x10 + vms->irqmap[VIRT_SEP_4]);
+
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "iop-version", 1);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "sika-support", 0);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "sepfw-loaded", 1);
+
+    qemu_fdt_setprop(vms->fdt, nodename, "aarch64", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "power-gates", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "clock-gates", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "self-power-gate", NULL, 0);
+    qemu_fdt_setprop(vms->fdt, nodename, "cpu-ctrl-filtered", NULL, 0);
+
+
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "aic-version", 2);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#main-cpus", 1);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#shared-timestamps", 16);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "ipid-mask", 0, 0);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "target-destinations", 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "interrupt-controller", "master");
+
+    nodename = "/arm-io/sep/iop-sep-nub";
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "iop-nub,sep");
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "rom-panic-bytes", 0x188);
+
+    nodename = "/arm-io/sep/iop-sep-nub/InvalidateHmac";
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "ascwrap-reg",
+                                 2, base + 0xd0000, 2, 0x6c000);
+    qemu_fdt_setprop_u64(vms->fdt, nodename, "outbox-ctrl-empty-mask", 0x20000);
+    qemu_fdt_setprop_u64(vms->fdt, nodename, "inbox-ctrl-offset", 0x8110);
+    qemu_fdt_setprop_u64(vms->fdt, nodename, "inbox-offset", 0x8800);
+    qemu_fdt_setprop_u64(vms->fdt, nodename, "inbox-ctrl-enable-mask", 0x1);
+    qemu_fdt_setprop_u64(vms->fdt, nodename, "outbox-offset", 0x8830);
+    qemu_fdt_setprop_u64(vms->fdt, nodename, "outbox-ctrl-offset", 0x8114);
+}
+
 static void create_arm_io(const XnuMachineState *vms)
 {
     char *nodename;
@@ -1270,6 +1359,7 @@ static void create_pcie_dev(const XnuMachineState *vms, int bridge, int devid)
     qemu_fdt_setprop_cell(vms->fdt, nodename, "built-in", 0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 0);
     qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 1);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "enet_config", 1);
 
     g_free(nodename);
     g_free(unit);
@@ -1666,6 +1756,7 @@ static void machvirt_init(MachineState *machine)
     create_pcie(vms);
 
     create_fb(vms);
+    create_sep(vms);
 
     vms->fw_cfg = create_fw_cfg(vms, &address_space_memory);
     rom_set_fw(vms->fw_cfg);
