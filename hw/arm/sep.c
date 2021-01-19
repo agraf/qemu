@@ -23,16 +23,20 @@
 # define OUTBOX_CTRL_EMPTY_MASK        (1 << 17)
 # define OUTBOX_CTRL_OVFL_MASK         (1 << 18)
 # define OUTBOX_CTRL_UDFL_MASK         (1 << 19)
+# define OUTBOX_CTRL_PENDING_MASK      (0xf << 20)
 #define BOX_LEN                           0x0030
 
-#define CMD_INVALIDATE_HMAC 0x1b00ff
-#define CMD_GET_STATUS      0x0201ff
-#define CMD_START_BOOTTZ0   0x0501ff
-#define CMD_BOOT_IMG4       0x0601ff
-#define CMD_SET_SHMBUF      0x1001fe
+#define CMD_INVALIDATE_HMAC 0x001b00ff
+#define CMD_GET_STATUS      0x000200ff
+#define CMD_START_BOOTTZ0   0x000500ff
+#define CMD_BOOT_IMG4       0x000600ff
+#define CMD_SET_SHMBUF      0x001000fe
+#define CMD_UPDATE_DT       0x00140000
+#define CMD_SKS_UNK1        0x02040000
+#define CMD_SCRD_UNK1       0x03040000
 
 #define MSG_ENDPOINT_BOOTSTRAP  0xff
-#define MSG_ENDPOINT_HOST       0xfd
+#define MSG_ENDPOINT_DISCOVERY  0xfd
 #define MSG_ENDPOINT_MAX        0x1f
 
 #define MSG_OP_RESET          0x1b
@@ -48,8 +52,13 @@
 #define MSG_OP_RESUMED        0x6c
 #define MSG_OP_BOOTING        0xc9
 #define MSG_OP_BOOTED_UP      0xca
+#define MSG_OP_DISCOVERY_NEWID   0x00
+#define MSG_OP_DISCOVERY_NEWSVC  0x01
 
 #define MSG_HINT_END_OF_BULK    0x100000
+
+#define EP_SKS  0x2
+#define EP_SCRD  0x3
 
 struct boxmsg {
     uint8_t endpoint;
@@ -63,7 +72,7 @@ struct boxmsg {
 
 union box {
     struct boxmsg msg;
-    uint32_t u32[4]; //BOX_LEN / sizeof(uint32_t)];
+    uint32_t u32[4];
 };
 
 struct sepbox {
@@ -192,7 +201,7 @@ static void sep_update(SEPState *s, struct sepbox *box)
         return;
     }
 
-    switch (box->inbox.u32[0]) {
+    switch (box->inbox.u32[0] & 0xffff00ff) {
     case CMD_INVALIDATE_HMAC:
         box->inbox_ctrl &= ~INBOX_CTRL_FULL_MASK;
         box->inbox_ctrl |= INBOX_CTRL_EMPTY_MASK;
@@ -271,10 +280,58 @@ static void sep_update(SEPState *s, struct sepbox *box)
         msg = (struct boxmsg) {
             .endpoint = 0xff,
             .tag = 0,
-            .op = 0xca,
+            .op = MSG_OP_BOOTED_UP,
             .param = 0x00,
             .hint = MSG_HINT_END_OF_BULK,
             .data = 0x0,
+            .unknown1 = 0x0,
+        };
+        outbox_append(s, box, &msg);
+
+        /* Expose Secure Key Storage endpoint */
+
+        msg = (struct boxmsg) {
+            .endpoint = MSG_ENDPOINT_DISCOVERY,
+            .tag = 0,
+            .op = MSG_OP_DISCOVERY_NEWID,
+            .param = EP_SKS,
+            .hint = MSG_HINT_END_OF_BULK,
+            .data = 0x736b7300,
+            .unknown1 = 0x0,
+        };
+        outbox_append(s, box, &msg);
+
+        msg = (struct boxmsg) {
+            .endpoint = MSG_ENDPOINT_DISCOVERY,
+            .tag = 0,
+            .op = MSG_OP_DISCOVERY_NEWSVC,
+            .param = EP_SKS,
+            .hint = MSG_HINT_END_OF_BULK,
+            .data = 0x736b7300,
+            .unknown1 = 0x0,
+        };
+        outbox_append(s, box, &msg);
+
+        /* Expose Secure Credential Manager endpoint */
+
+        msg = (struct boxmsg) {
+            .endpoint = MSG_ENDPOINT_DISCOVERY,
+            .tag = 0,
+            .op = MSG_OP_DISCOVERY_NEWID,
+            .param = EP_SCRD,
+            .hint = MSG_HINT_END_OF_BULK,
+            .data = 0x73637264,
+            .unknown1 = 0x0,
+        };
+        outbox_append(s, box, &msg);
+
+        msg = (struct boxmsg) {
+            .endpoint = MSG_ENDPOINT_DISCOVERY,
+            .tag = 0,
+            .op = MSG_OP_DISCOVERY_NEWSVC,
+            .param = EP_SCRD,
+            .hint = MSG_HINT_END_OF_BULK,
+            .data = 0x73637264,
             .unknown1 = 0x0,
         };
         outbox_append(s, box, &msg);
@@ -287,6 +344,55 @@ static void sep_update(SEPState *s, struct sepbox *box)
 }
 #endif
         break;
+
+    case CMD_UPDATE_DT:
+        box->shmbuf = box->inbox.msg.data;
+        msg = (struct boxmsg) {
+            .endpoint = 0x0,
+            .tag = box->inbox.msg.tag,
+            .op = 0xd,
+            .param = 0x00,
+            .hint = MSG_HINT_END_OF_BULK,
+            .data = 0x0,
+            .unknown1 = 0x0,
+        };
+        outbox_append(s, box, &msg);
+
+        printf("XXX %s:%d %s Processed command CMD_UPDATE_DT\n", __func__, __LINE__, name);
+        break;
+
+    case CMD_SKS_UNK1:
+        box->shmbuf = box->inbox.msg.data;
+        msg = (struct boxmsg) {
+            .endpoint = EP_SKS,
+            .tag = box->inbox.msg.tag,
+            .op = 0x04,
+            .param = 0x00,
+            .hint = MSG_HINT_END_OF_BULK,
+            .data = 0x0,
+            .unknown1 = 0x0,
+        };
+        outbox_append(s, box, &msg);
+
+        printf("XXX %s:%d %s Processed command CMD_SKS_UNK1\n", __func__, __LINE__, name);
+        break;
+
+    case CMD_SCRD_UNK1:
+        box->shmbuf = box->inbox.msg.data;
+        msg = (struct boxmsg) {
+            .endpoint = EP_SCRD,
+            .tag = box->inbox.msg.tag,
+            .op = 0x04,
+            .param = 0x00,
+            .hint = MSG_HINT_END_OF_BULK,
+            .data = 0x0,
+            .unknown1 = 0x0,
+        };
+        outbox_append(s, box, &msg);
+
+        printf("XXX %s:%d %s Processed command CMD_SCRD_UNK1\n", __func__, __LINE__, name);
+        break;
+
     case 0:
         /* No command yet, wait for one */
         break;

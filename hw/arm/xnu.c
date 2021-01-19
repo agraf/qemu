@@ -658,10 +658,10 @@ static void create_xnu_memory_map(XnuMachineState *vms)
                                  2, vms->memmap[VIRT_MEM].base + 0x6000000,
                                  2, 0x80000);
     qemu_fdt_setprop_sized_cells(vms->fdt, node, "TrustCache",
-                                 2, vms->memmap[VIRT_MEM].base + 0x7004000 - 0x64000,
-                                 2, 0x64000);
+                                 2, vms->memmap[VIRT_MEM].base + 0x6080000,
+                                 2, 0x60000);
     qemu_fdt_setprop_sized_cells(vms->fdt, node, "SEPFW",
-                                 2, vms->memmap[VIRT_MEM].base + 0x7004000 - 0x65000,
+                                 2, vms->memmap[VIRT_MEM].base + 0x6000000 + 0x80000,
                                  2, 0x1000);
 }
 
@@ -951,6 +951,23 @@ static void fdt_add_cpu_nodes(const XnuMachineState *vms)
         qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "acc-impl-reg",
                                      2, vms->memmap[VIRT_ARM_IO].base + 0x8000,
                                      2, 0x50000);
+
+        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "coresight-reg",
+                                     2, vms->memmap[VIRT_ARM_IO].base + 0x10000,
+                                     2, 0x40000);
+
+        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "cpu-impl-reg",
+                                     2, vms->memmap[VIRT_ARM_IO].base + 0x50000,
+                                     2, 0x10000);
+
+        qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "cpu-uttdbg-reg",
+                                     2, vms->memmap[VIRT_ARM_IO].base + 0x40000,
+                                     2, 0x10000);
+
+        qemu_fdt_setprop_u64(vms->fdt, nodename, "reg-private", vms->memmap[VIRT_ARM_IO].base + 0x10000);
+
+        qemu_fdt_setprop_cell(vms->fdt, nodename, "cpu-id", cpu);
+        qemu_fdt_setprop_cell(vms->fdt, nodename, "cluster-id", 0);
 
         g_free(nodename);
     }
@@ -1597,7 +1614,7 @@ void xnu_machine_done(Notifier *notifier, void *data)
     qemu_register_reset(apcie_enumerate, vms);
 
 printf("Writing %d bytes of TrustCache\n", sizeof(m1_trustcache_bin));
-    cpu_physical_memory_write(vms->memmap[VIRT_MEM].base + 0x7004000 - 0x64000, m1_trustcache_bin, sizeof(m1_trustcache_bin));
+    cpu_physical_memory_write(vms->memmap[VIRT_MEM].base + 0x6080000, m1_trustcache_bin, sizeof(m1_trustcache_bin));
 }
 
 static uint64_t virt_cpu_mp_affinity(XnuMachineState *vms, int idx)
@@ -1729,7 +1746,7 @@ static void machvirt_init(MachineState *machine)
                                  &error_abort);
         define_arm_cp_regs_with_opaque(ARM_CPU(cs), reginfo, vms);
         vms->apsts_el1 = 1;
-        vms->apctl_el1 = 2; // 8020
+//        vms->apctl_el1 = 2; // 8020
 
         qdev_realize(DEVICE(cpuobj), NULL, &error_fatal);
 
