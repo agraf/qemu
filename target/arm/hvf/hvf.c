@@ -1116,11 +1116,8 @@ int hvf_vcpu_exec(CPUState *cpu)
     CPUARMState *env = &arm_cpu->env;
     hv_vcpu_exit_t *hvf_exit = cpu->hvf->exit;
     hv_return_t r;
+    bool advance_pc = false;
 
-    while (1) {
-        bool advance_pc = false;
-
-        qemu_wait_io_event_common(cpu);
         flush_cpu_state(cpu);
 
         if (hvf_inject_interrupts(cpu)) {
@@ -1147,10 +1144,10 @@ int hvf_vcpu_exec(CPUState *cpu)
         case HV_EXIT_REASON_VTIMER_ACTIVATED:
             timer_masked = true;
             qemu_set_irq(arm_cpu->gt_timer_outputs[GTIMER_VIRT], 1);
-            continue;
+            return 0;
         case HV_EXIT_REASON_CANCELED:
             /* we got kicked, no exit to process */
-            continue;
+            return 0;
         default:
             assert(0);
         }
@@ -1390,5 +1387,4 @@ printf("XXX WF%c: irq=%x\n", (syndrome & WFX_IS_WFE) ? 'E' : 'I', cpu->interrupt
             r = hv_vcpu_set_reg(cpu->hvf->fd, HV_REG_PC, pc);
             assert_hvf_ok(r);
         }
-    }
 }
