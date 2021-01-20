@@ -6,6 +6,7 @@
 #include "trace.h"
 #include "hw/sysbus.h"
 #include "hw/pci/msi.h"
+#include "crypto/hash.h"
 
 #define TYPE_SEP          "sep"
 
@@ -26,14 +27,25 @@
 # define OUTBOX_CTRL_PENDING_MASK      (0xf << 20)
 #define BOX_LEN                           0x0030
 
-#define CMD_INVALIDATE_HMAC 0x001b00ff
-#define CMD_GET_STATUS      0x000200ff
-#define CMD_START_BOOTTZ0   0x000500ff
-#define CMD_BOOT_IMG4       0x000600ff
-#define CMD_SET_SHMBUF      0x001000fe
-#define CMD_UPDATE_DT       0x00140000
-#define CMD_SKS_UNK1        0x02040000
-#define CMD_SCRD_UNK1       0x03040000
+#define CMD_INVALIDATE_HMAC     0x001b00ff
+#define CMD_GET_STATUS          0x000200ff
+#define CMD_START_BOOTTZ0       0x000500ff
+#define CMD_BOOT_IMG4           0x000600ff
+#define CMD_SET_SHMBUF          0x001000fe
+#define CMD_SECMODE_REQUEST     0x00140000
+#define CMD_SKS_SET_OOL_IN_ADDR    0x07020000
+#define CMD_SKS_SET_OOL_IN_SIZE    0x07040000
+#define CMD_SCRD_SET_OOL_IN_ADDR   0x0a020000
+#define CMD_SCRD_SET_OOL_IN_SIZE   0x0a040000
+#define CMD_SKS_SET_OOL_OUT_ADDR    0x07030000
+#define CMD_SKS_SET_OOL_OUT_SIZE    0x07050000
+#define CMD_SCRD_SET_OOL_OUT_ADDR   0x0a030000
+#define CMD_SCRD_SET_OOL_OUT_SIZE   0x0a050000
+
+#define OP_SET_OOL_IN_ADDR      0x02
+#define OP_SET_OOL_OUT_ADDR     0x03
+#define OP_SET_OOL_IN_SIZE      0x04
+#define OP_SET_OOL_OUT_SIZE     0x05
 
 #define MSG_ENDPOINT_BOOTSTRAP  0xff
 #define MSG_ENDPOINT_DISCOVERY  0xfd
@@ -57,8 +69,10 @@
 
 #define MSG_HINT_END_OF_BULK    0x100000
 
-#define EP_SKS  0x2
-#define EP_SCRD  0x3
+#define EP_SKS  0x7
+#define EP_SCRD  0xa
+
+#define SKS_IPC_GET_CAPABILITIES 0x4d
 
 struct boxmsg {
     uint8_t endpoint;
@@ -68,6 +82,44 @@ struct boxmsg {
     uint32_t data;
     uint32_t unknown1;
     uint32_t hint;
+};
+
+struct scrdmsg {
+    uint8_t endpoint;
+    uint8_t tag;
+    uint16_t len;
+    uint32_t error;
+    uint32_t unk3;
+    uint32_t unk4;
+};
+
+struct sksmsg {
+    uint8_t endpoint;
+    uint8_t msgid;
+    uint8_t tag;
+    uint8_t error;
+    uint16_t handle;
+    uint16_t len;
+    uint32_t unk4;
+    uint32_t unk5;
+};
+
+#define EXTRA_LEN_V1 0x20
+#define EXTRA_LEN_V2 0x28
+
+struct sksool_header {
+    uint8_t sha256[16];  /* 0x00 */
+    uint32_t version;    /* 0x10 - 1 or 2 */
+    uint64_t unk3;       /* 0x14 */
+    uint32_t unk4;       /* 0x1c */
+    uint64_t unk5;       /* 0x20 */
+    uint64_t v1_unk6[4]; /* 0x28 */
+};
+
+struct sksool {
+    uint32_t hdr_len;
+    struct sksool_header hdr;
+    char data[512];
 };
 
 union box {
@@ -81,7 +133,20 @@ struct sepbox {
     uint32_t inbox_ctrl;
     uint32_t outbox_ctrl;
     uint32_t status;
-    uint32_t shmbuf;
+    uint32_t shmbuf_addr;
+    uint32_t shmbuf_offs;
+    uint32_t sks_ool_in_addr;
+    uint32_t sks_ool_in_size;
+    uint32_t sks_ool_in_offs;
+    uint32_t scrd_ool_in_addr;
+    uint32_t scrd_ool_in_size;
+    uint32_t scrd_ool_in_offs;
+    uint32_t sks_ool_out_addr;
+    uint32_t sks_ool_out_size;
+    uint32_t sks_ool_out_offs;
+    uint32_t scrd_ool_out_addr;
+    uint32_t scrd_ool_out_size;
+    uint32_t scrd_ool_out_offs;
 };
 
 typedef struct SEPState {
@@ -149,6 +214,172 @@ static void outbox_pop(SEPState *s, struct sepbox *box)
     if (!nr) {
         box->outbox_ctrl |= OUTBOX_CTRL_EMPTY_MASK;
     }
+    box->inbox_ctrl &= ~INBOX_CTRL_FULL_MASK;
+    box->inbox_ctrl |= INBOX_CTRL_EMPTY_MASK;
+}
+
+static void sep_reply(SEPState *s, struct sepbox *box, uint32_t param,
+                      uint32_t data)
+{
+    struct boxmsg *in = &box->inbox.msg;
+    struct boxmsg msg = {
+        .endpoint = in->endpoint,
+        .tag = in->tag,
+        .op = in->op + 100,
+        .param = param,
+        .hint = 0,
+        .data = data,
+        .unknown1 = 0,
+    };
+
+    outbox_append(s, box, &msg);
+}
+
+static int sks_reply(SEPState *s, struct sepbox *box,
+                     struct sksmsg *in, struct sksool *out,
+                     uint32_t *out_len)
+{
+    int r = 0;
+
+    switch (in->msgid) {
+    default:
+        printf("XXX %s:%d Unknown IPC call %02x\n", __func__, __LINE__, in->msgid);
+        r = 1;
+        *out_len = 0;
+
+extern void qemu_system_debug_request(void);
+qemu_system_debug_request();
+
+        break;
+    }
+
+    return 1;
+}
+
+/*
+ * AKS:
+ * uint16_t OOL len at offset 7, only for "calls", not for notifications
+ * second byte: message id
+ * 3rd byte: tag
+ * 4th byte: error
+ */
+static void sks_handle_msg(SEPState *s, struct sepbox *box)
+{
+    struct boxmsg *in = &box->inbox.msg;
+    struct sksmsg *sks = (struct sksmsg *)in;
+    int ep = in->endpoint;
+    uint64_t base;
+    uint64_t addr;
+    char ool_in[4096] = { };
+    struct sksool ool_out = { };
+    uint32_t ool_in_len = sks->len;
+    uint32_t ool_out_len = in->tag;
+    int i;
+    int tag = sks->tag;
+    int msgid = sks->msgid;
+    struct sksmsg msg = {
+        .endpoint = ep,
+        .msgid = sks->msgid | 0x80, /* state on return */
+        .tag = sks->tag,
+        .error = 0x0,
+        .len = 0x10,
+        .handle = 0x0,
+        .unk4 = 0x0,
+        .unk5 = 0x0,
+    };
+
+    base = box->sks_ool_in_addr;
+    addr = base + box->sks_ool_in_offs;
+
+    printf("XXX %s:%d: SKS cmd ep=%02x tag=%02x op=%02x param=%02x data=%08x unk1=%08x hint=%08x\n", __func__, __LINE__, in->endpoint, in->tag, in->op, in->param, in->data, in->unknown1, in->hint);
+
+    if (!base) {
+        return;
+    }
+
+    if (ool_in_len < sizeof(ool_in)) {
+        cpu_physical_memory_read(addr, ool_in, ool_in_len);
+
+        printf("XXX %s:%d OOL buffer: ", __func__, __LINE__);
+        for (i = 0; i < ool_in_len; i++) {
+            printf("%02x", ool_in[i]);
+        }
+        printf("\n");
+    }
+
+/*
+
+  __stubs::_ccdigest_init(ccsha256_di,ptr);
+  __stubs::_ccdigest_update(ccsha256_di,ptr,4,payload + 0x10);
+  __stubs::_ccdigest_update(ccsha256_di,ptr,8,payload + 0x14);
+  __stubs::_ccdigest_update(ccsha256_di,ptr,4,payload + 0x1c);
+  __stubs::_ccdigest_update(ccsha256_di,ptr,8,payload + 0x20);
+  __stubs::_ccdigest_update(ccsha256_di,ptr,extra_header_len,payload + 0x28);
+  __stubs::_ccdigest_update(ccsha256_di,ptr,data_len,dataptr);
+
+ */
+
+    msg.error = sks_reply(s, box, sks, &ool_out, &ool_out_len);
+
+    char sha256[32];
+    qcrypto_hash_bytes(QCRYPTO_HASH_ALG_SHA256,
+                       (char *)&ool_out.hdr.version, ool_out_len -
+                       offsetof(struct sksool, hdr.version),
+                       sha256, NULL, NULL);
+    memcpy(ool_out.hdr.sha256, sha256, sizeof(ool_out.hdr.sha256));
+
+    cpu_physical_memory_read(addr, ool_in, ool_in_len);
+
+    printf("XXX %s:%d OOL out buffer: ", __func__, __LINE__);
+    for (i = 0; i < ool_out_len; i++) {
+        printf("%02x", ((char*)&ool_out)[i]);
+    }
+    printf("\n");
+
+    outbox_append(s, box, (struct boxmsg *)&msg);
+}
+
+static void scrd_handle_msg(SEPState *s, struct sepbox *box)
+{
+    struct boxmsg *in = &box->inbox.msg;
+    struct scrdmsg *scrd = (struct scrdmsg *)in;
+    int ep = in->endpoint;
+    uint64_t base;
+    uint64_t addr;
+    char ool_in[256] = { };
+    char ool_out[256] = { };
+    struct scrdmsg msg;
+    uint32_t ool_in_len = scrd->len;
+    uint32_t ool_out_len = in->tag;
+    int i;
+    int tag = scrd->tag;
+
+    base = box->scrd_ool_in_addr;
+    addr = base + box->scrd_ool_in_offs;
+
+    printf("XXX %s:%d: SCRD cmd ep=%02x tag=%02x op=%02x param=%02x data=%08x unk1=%08x hint=%08x\n", __func__, __LINE__, in->endpoint, in->tag, in->op, in->param, in->data, in->unknown1, in->hint);
+
+    if (!base) {
+        return;
+    }
+
+    cpu_physical_memory_read(addr, ool_in, ool_in_len);
+
+    printf("XXX %s:%d OOL buffer: ", __func__, __LINE__);
+    for (i = 0; i < ool_in_len; i++) {
+        printf("%02x", ool_in[i]);
+    }
+    printf("\n");
+
+    msg = (struct scrdmsg) {
+        .endpoint = ep,
+        .tag = tag,
+        .len = 0x0,
+        .error = 0x0,
+        .unk3 = 0x0,
+        .unk4 = 0x0,
+    };
+    outbox_append(s, box, (struct boxmsg *)&msg);
 }
 
 static const char *box2str(SEPState *s, struct sepbox *box)
@@ -198,6 +429,15 @@ static void sep_update(SEPState *s, struct sepbox *box)
     struct boxmsg msg;
 
     if (!(box->inbox_ctrl & INBOX_CTRL_ENABLE_MASK)) {
+        return;
+    }
+
+    switch (box->inbox.msg.endpoint) {
+    case EP_SKS:
+        sks_handle_msg(s, box);
+        return;
+    case EP_SCRD:
+        scrd_handle_msg(s, box);
         return;
     }
 
@@ -265,7 +505,7 @@ static void sep_update(SEPState *s, struct sepbox *box)
         printf("XXX %s:%d %s Processed command CMD_BOOT_IMG4\n", __func__, __LINE__, name);
         break;
     case CMD_SET_SHMBUF:
-        box->shmbuf = box->inbox.msg.data;
+        box->shmbuf_addr = box->inbox.msg.data << 12;
         msg = (struct boxmsg) {
             .endpoint = 0x0,
             .tag = 0,
@@ -337,65 +577,74 @@ static void sep_update(SEPState *s, struct sepbox *box)
         outbox_append(s, box, &msg);
 
         printf("XXX %s:%d %s Processed command CMD_SET_SHMBUF\n", __func__, __LINE__, name);
-#if 0
-{
-    extern void qemu_system_debug_request(void);
-    qemu_system_debug_request();
-}
-#endif
         break;
 
-    case CMD_UPDATE_DT:
-        box->shmbuf = box->inbox.msg.data;
-        msg = (struct boxmsg) {
-            .endpoint = 0x0,
-            .tag = box->inbox.msg.tag,
-            .op = 0xd,
-            .param = 0x00,
-            .hint = MSG_HINT_END_OF_BULK,
-            .data = 0x0,
-            .unknown1 = 0x0,
-        };
-        outbox_append(s, box, &msg);
+    case CMD_SECMODE_REQUEST:
+        sep_reply(s, box, 0, 0);
 
-        printf("XXX %s:%d %s Processed command CMD_UPDATE_DT\n", __func__, __LINE__, name);
+        printf("XXX %s:%d %s Processed command CMD_SECMODE_REQUEST\n", __func__, __LINE__, name);
         break;
 
-    case CMD_SKS_UNK1:
-        box->shmbuf = box->inbox.msg.data;
-        msg = (struct boxmsg) {
-            .endpoint = EP_SKS,
-            .tag = box->inbox.msg.tag,
-            .op = 0x04,
-            .param = 0x00,
-            .hint = MSG_HINT_END_OF_BULK,
-            .data = 0x0,
-            .unknown1 = 0x0,
-        };
-        outbox_append(s, box, &msg);
+    case CMD_SKS_SET_OOL_IN_ADDR:
+        box->sks_ool_in_addr = box->inbox.msg.data << 12;
+        sep_reply(s, box, 0, 0);
 
-        printf("XXX %s:%d %s Processed command CMD_SKS_UNK1\n", __func__, __LINE__, name);
+        printf("XXX %s:%d %s Processed command CMD_SKS_SET_OOL_IN_ADDR\n", __func__, __LINE__, name);
         break;
 
-    case CMD_SCRD_UNK1:
-        box->shmbuf = box->inbox.msg.data;
-        msg = (struct boxmsg) {
-            .endpoint = EP_SCRD,
-            .tag = box->inbox.msg.tag,
-            .op = 0x04,
-            .param = 0x00,
-            .hint = MSG_HINT_END_OF_BULK,
-            .data = 0x0,
-            .unknown1 = 0x0,
-        };
-        outbox_append(s, box, &msg);
+    case CMD_SKS_SET_OOL_IN_SIZE:
+        box->sks_ool_in_size = box->inbox.msg.data;
+        sep_reply(s, box, 0, 0);
 
-        printf("XXX %s:%d %s Processed command CMD_SCRD_UNK1\n", __func__, __LINE__, name);
+        printf("XXX %s:%d %s Processed command CMD_SKS_SET_OOL_IN_SIZE\n", __func__, __LINE__, name);
+        break;
+
+    case CMD_SKS_SET_OOL_OUT_ADDR:
+        box->sks_ool_out_addr = box->inbox.msg.data << 12;
+        sep_reply(s, box, 0, 0);
+
+        printf("XXX %s:%d %s Processed command CMD_SKS_SET_OOL_OUT_ADDR\n", __func__, __LINE__, name);
+        break;
+
+    case CMD_SKS_SET_OOL_OUT_SIZE:
+        box->sks_ool_out_size = box->inbox.msg.data;
+        sep_reply(s, box, 0, 0);
+
+        printf("XXX %s:%d %s Processed command CMD_SKS_SET_OOL_OUT_SIZE\n", __func__, __LINE__, name);
+        break;
+
+    case CMD_SCRD_SET_OOL_IN_ADDR:
+        box->scrd_ool_in_addr = box->inbox.msg.data << 12;
+        sep_reply(s, box, 0, 0);
+
+        printf("XXX %s:%d %s Processed command CMD_SCRD_SET_OOL_IN_ADDR\n", __func__, __LINE__, name);
+        break;
+
+    case CMD_SCRD_SET_OOL_IN_SIZE:
+        box->scrd_ool_in_size = box->inbox.msg.data;
+        sep_reply(s, box, 0, 0);
+
+        printf("XXX %s:%d %s Processed command CMD_SCRD_SET_OOL_IN_SIZE\n", __func__, __LINE__, name);
+        break;
+
+    case CMD_SCRD_SET_OOL_OUT_ADDR:
+        box->scrd_ool_out_addr = box->inbox.msg.data << 12;
+        sep_reply(s, box, 0, 0);
+
+        printf("XXX %s:%d %s Processed command CMD_SCRD_SET_OOL_OUT_ADDR\n", __func__, __LINE__, name);
+        break;
+
+    case CMD_SCRD_SET_OOL_OUT_SIZE:
+        box->scrd_ool_out_size = box->inbox.msg.data;
+        sep_reply(s, box, 0, 0);
+
+        printf("XXX %s:%d %s Processed command CMD_SCRD_SET_OOL_OUT_SIZE\n", __func__, __LINE__, name);
         break;
 
     case 0:
         /* No command yet, wait for one */
         break;
+
     default:
         printf("XXX %s:%d %s Unknown command %08x [ep=%#02x tag=%#02x op=%#02x param=%#02x data=%#08x]\n", __func__, __LINE__, name, box->inbox.u32[0], box->inbox.msg.endpoint, box->inbox.msg.tag, box->inbox.msg.op, box->inbox.msg.param, box->inbox.msg.data);
         break;
@@ -448,7 +697,6 @@ static void sep_write(SEPState *s, struct sepbox *box, hwaddr offset,
     case INBOX_OFFSET + 0x8:
         box->inbox.u32[(offset - INBOX_OFFSET) / 4] = val;
         box->inbox_ctrl &= ~INBOX_CTRL_EMPTY_MASK;
-        box->inbox_ctrl |= INBOX_CTRL_FULL_MASK;
         break;
     case INBOX_OFFSET + 0xc:
         box->inbox.u32[(offset - INBOX_OFFSET) / 4] = val;

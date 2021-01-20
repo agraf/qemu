@@ -919,6 +919,7 @@ static void fdt_add_cpu_nodes(const XnuMachineState *vms)
     qemu_fdt_add_subnode(vms->fdt, "/cpus");
     qemu_fdt_setprop_cell(vms->fdt, "/cpus", "#address-cells", 1);
     qemu_fdt_setprop_cell(vms->fdt, "/cpus", "#size-cells", 0x0);
+    qemu_fdt_setprop_cell(vms->fdt, "/cpus", "max_cpus", 1);
 
     for (cpu = vms->smp_cpus - 1; cpu >= 0; cpu--) {
         char *nodename = g_strdup_printf("/cpus/cpu@%d", cpu);
@@ -951,6 +952,7 @@ static void fdt_add_cpu_nodes(const XnuMachineState *vms)
         qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "acc-impl-reg",
                                      2, vms->memmap[VIRT_ARM_IO].base + 0x8000,
                                      2, 0x50000);
+#if 0
 
         qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "coresight-reg",
                                      2, vms->memmap[VIRT_ARM_IO].base + 0x10000,
@@ -965,6 +967,7 @@ static void fdt_add_cpu_nodes(const XnuMachineState *vms)
                                      2, 0x10000);
 
         qemu_fdt_setprop_u64(vms->fdt, nodename, "reg-private", vms->memmap[VIRT_ARM_IO].base + 0x10000);
+#endif
 
         qemu_fdt_setprop_cell(vms->fdt, nodename, "cpu-id", cpu);
         qemu_fdt_setprop_cell(vms->fdt, nodename, "cluster-id", 0);
@@ -1746,7 +1749,7 @@ static void machvirt_init(MachineState *machine)
                                  &error_abort);
         define_arm_cp_regs_with_opaque(ARM_CPU(cs), reginfo, vms);
         vms->apsts_el1 = 1;
-//        vms->apctl_el1 = 2; // 8020
+        vms->apctl_el1 = 2; // 8020
 
         qdev_realize(DEVICE(cpuobj), NULL, &error_fatal);
 
