@@ -7,6 +7,8 @@
 #include "hw/sysbus.h"
 #include "hw/pci/msi.h"
 #include "crypto/hash.h"
+#include "cpu.h"
+#include "sysemu/cpus.h"
 
 #define TYPE_SEP          "sep"
 
@@ -72,7 +74,12 @@
 #define EP_SKS  0x7
 #define EP_SCRD  0xa
 
-#define SKS_IPC_GET_CAPABILITIES 0x4d
+#define SKS_IPC_GET_DEVICE_STATE    0x19
+#define SKS_IPC_CLIENT_TERMINATE_V1 0x1b
+#define SKS_IPC_PERFORM_OPERATION   0x22
+#define SKS_IPC_SET_ENV             0x2a
+#define SKS_IPC_FV_GET_SIZE         0x44
+#define SKS_IPC_GET_CAPABILITIES    0x4d
 
 struct boxmsg {
     uint8_t endpoint;
@@ -241,19 +248,22 @@ static int sks_reply(SEPState *s, struct sepbox *box,
 {
     int r = 0;
 
+    *out_len = offsetof(struct sksool, data) - offsetof(struct sksool, hdr);
+
     switch (in->msgid) {
+    case SKS_IPC_GET_CAPABILITIES:
     default:
         printf("XXX %s:%d Unknown IPC call %02x\n", __func__, __LINE__, in->msgid);
-        r = 1;
-        *out_len = 0;
+        r = 0;
 
-extern void qemu_system_debug_request(void);
-qemu_system_debug_request();
+//current_cpu->stop = true;
+cpu_handle_guest_debug(current_cpu);
+sep_raise_irq(s, box);
 
         break;
     }
 
-    return 1;
+    return r;
 }
 
 /*
@@ -268,8 +278,7 @@ static void sks_handle_msg(SEPState *s, struct sepbox *box)
     struct boxmsg *in = &box->inbox.msg;
     struct sksmsg *sks = (struct sksmsg *)in;
     int ep = in->endpoint;
-    uint64_t base;
-    uint64_t addr;
+    uint64_t base, addr, out_addr;
     char ool_in[4096] = { };
     struct sksool ool_out = { };
     uint32_t ool_in_len = sks->len;
@@ -290,6 +299,7 @@ static void sks_handle_msg(SEPState *s, struct sepbox *box)
 
     base = box->sks_ool_in_addr;
     addr = base + box->sks_ool_in_offs;
+    out_addr = box->sks_ool_out_addr + box->sks_ool_out_offs;
 
     printf("XXX %s:%d: SKS cmd ep=%02x tag=%02x op=%02x param=%02x data=%08x unk1=%08x hint=%08x\n", __func__, __LINE__, in->endpoint, in->tag, in->op, in->param, in->data, in->unknown1, in->hint);
 
@@ -322,13 +332,17 @@ static void sks_handle_msg(SEPState *s, struct sepbox *box)
     msg.error = sks_reply(s, box, sks, &ool_out, &ool_out_len);
 
     char sha256[32];
+    uint64_t sha256_len = 0;
+printf("XXX calling qcrypto_hash_bytes(len=%ld)\n", ool_out_len - offsetof(struct sksool, hdr.version));
     qcrypto_hash_bytes(QCRYPTO_HASH_ALG_SHA256,
                        (char *)&ool_out.hdr.version, ool_out_len -
                        offsetof(struct sksool, hdr.version),
-                       sha256, NULL, NULL);
+                       sha256, &sha256_len, NULL);
     memcpy(ool_out.hdr.sha256, sha256, sizeof(ool_out.hdr.sha256));
+    ool_out.hdr.version = 1;
+    ool_out.hdr_len = offsetof(struct sksool, data);
 
-    cpu_physical_memory_read(addr, ool_in, ool_in_len);
+    cpu_physical_memory_write(out_addr, &ool_out, ool_out_len);
 
     printf("XXX %s:%d OOL out buffer: ", __func__, __LINE__);
     for (i = 0; i < ool_out_len; i++) {

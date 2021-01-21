@@ -417,6 +417,8 @@ int hvf_get_registers(CPUState *cpu)
     }
     write_list_to_cpustate(arm_cpu);
 
+    env->xregs[31] = env->sp_el[1];
+
     return 0;
 }
 
