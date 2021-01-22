@@ -2699,6 +2699,10 @@ static void gt_recalc_timer(ARMCPU *cpu, int timeridx)
             /* Next transition is when we hit cval */
             nexttick = gt->cval + offset;
         }
+
+        /* XXX HACK: Only fire timers earliest 100ms from now */
+        nexttick = MAX(nexttick, gt_get_countervalue(&cpu->env) + (cpu->gt_cntfrq_hz / 10));
+
         /* Note that the desired next expiry time might be beyond the
          * signed-64-bit range of a QEMUTimer -- in this case we just
          * set the timer for as far in the future as possible. When the
