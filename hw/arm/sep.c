@@ -89,7 +89,7 @@ struct boxmsg {
     uint32_t data;
     uint32_t unknown1;
     uint32_t hint;
-};
+} __attribute__((packed));
 
 struct scrdmsg {
     uint8_t endpoint;
@@ -98,7 +98,7 @@ struct scrdmsg {
     uint32_t error;
     uint32_t unk3;
     uint32_t unk4;
-};
+} __attribute__((packed));
 
 struct sksmsg {
     uint8_t endpoint;
@@ -109,7 +109,7 @@ struct sksmsg {
     uint16_t len;
     uint32_t unk4;
     uint32_t unk5;
-};
+} __attribute__((packed));
 
 #define EXTRA_LEN_V1 0x20
 #define EXTRA_LEN_V2 0x28
@@ -121,13 +121,53 @@ struct sksool_header {
     uint32_t unk4;       /* 0x1c */
     uint64_t unk5;       /* 0x20 */
     uint64_t v1_unk6[4]; /* 0x28 */
-};
+} __attribute__((packed));
 
 struct sksool {
     uint32_t hdr_len;
     struct sksool_header hdr;
     char data[512];
-};
+} __attribute__((packed));
+
+struct sks_caps {
+    uint32_t unk1; /* must be 0 */
+    uint64_t version;
+
+    uint32_t cap_size; /* length of payload (4) */
+    uint32_t cap;
+} __attribute__((packed));
+
+struct key_create {
+    uint64_t unk1;
+    uint64_t unk2;
+    uint64_t unk3; /* param_4 */
+    uint64_t unk4;
+    uint64_t unk5; /* param_3 */
+} __attribute__((packed));
+
+struct sks_perform_operation {
+    uint32_t unk1; /* must be 0 */
+
+    uint32_t blob_size; /* length of payload */
+    struct key_create blob;
+} __attribute__((packed));
+
+struct sks_set_env {
+    uint32_t unk1; /* must be 0 */
+} __attribute__((packed));
+
+struct sks_fv_get_size {
+    uint32_t unk1; /* must be 0 */
+
+    uint64_t size;
+} __attribute__((packed));
+
+struct sks_get_device_state {
+    uint32_t unk1; /* must be 0 */
+
+    uint32_t blob_size; /* length of payload (4?) */
+    uint32_t blob;
+} __attribute__((packed));
 
 union box {
     struct boxmsg msg;
@@ -247,21 +287,72 @@ static int sks_reply(SEPState *s, struct sepbox *box,
                      uint32_t *out_len)
 {
     int r = 0;
+    char *data;
+    bool stop = false; //true;
 
-    *out_len = offsetof(struct sksool, data) - offsetof(struct sksool, hdr);
+    *out_len = offsetof(struct sksool, data);
+    data = (char *)out + *out_len;
 
     switch (in->msgid) {
     case SKS_IPC_GET_CAPABILITIES:
+        *(struct sks_caps *)data = (struct sks_caps) {
+            .version = 1,
+            .cap_size = sizeof(uint32_t),
+            .cap = 0xdeadb00a,
+        };
+        *out_len += sizeof(struct sks_caps);
+        r = 0;
+        break;
+
+    case SKS_IPC_PERFORM_OPERATION:
+        *(struct sks_perform_operation *)data = (struct sks_perform_operation) {
+            .blob_size = sizeof(struct key_create),
+            .blob = { },
+        };
+        *out_len += sizeof(struct sks_perform_operation);
+        r = 0;
+        break;
+
+    case SKS_IPC_SET_ENV:
+        *(struct sks_set_env *)data = (struct sks_set_env) { };
+        *out_len += sizeof(struct sks_set_env);
+        r = 0;
+        break;
+
+    case SKS_IPC_FV_GET_SIZE:
+        *(struct sks_fv_get_size *)data = (struct sks_fv_get_size) {
+            .size = 0x1000,
+        };
+        *out_len += sizeof(struct sks_fv_get_size);
+        r = 0;
+        break;
+
+    case SKS_IPC_GET_DEVICE_STATE:
+        *(struct sks_get_device_state *)data = (struct sks_get_device_state) {
+            .blob_size = sizeof(uint32_t),
+            .blob = 1,
+        };
+        *out_len += sizeof(struct sks_get_device_state);
+        r = 0;
+        break;
+
     default:
+        *(struct sks_set_env *)data = (struct sks_set_env) { };
+        *out_len += sizeof(struct sks_set_env);
         printf("XXX %s:%d Unknown IPC call %02x\n", __func__, __LINE__, in->msgid);
         r = 0;
-
-//current_cpu->stop = true;
-cpu_handle_guest_debug(current_cpu);
-sep_raise_irq(s, box);
+        stop = true;
 
         break;
     }
+
+if (stop) {
+//current_cpu->stop = true;
+void tb_flush(CPUState *cpu);
+tb_flush(current_cpu);
+cpu_handle_guest_debug(current_cpu);
+sep_raise_irq(s, box);
+}
 
     return r;
 }
@@ -279,13 +370,11 @@ static void sks_handle_msg(SEPState *s, struct sepbox *box)
     struct sksmsg *sks = (struct sksmsg *)in;
     int ep = in->endpoint;
     uint64_t base, addr, out_addr;
-    char ool_in[4096] = { };
+    uint8_t ool_in[4096] = { };
     struct sksool ool_out = { };
     uint32_t ool_in_len = sks->len;
     uint32_t ool_out_len = in->tag;
     int i;
-    int tag = sks->tag;
-    int msgid = sks->msgid;
     struct sksmsg msg = {
         .endpoint = ep,
         .msgid = sks->msgid | 0x80, /* state on return */
@@ -330,23 +419,25 @@ static void sks_handle_msg(SEPState *s, struct sepbox *box)
  */
 
     msg.error = sks_reply(s, box, sks, &ool_out, &ool_out_len);
+    msg.len = ool_out_len;
 
-    char sha256[32];
-    uint64_t sha256_len = 0;
-printf("XXX calling qcrypto_hash_bytes(len=%ld)\n", ool_out_len - offsetof(struct sksool, hdr.version));
+    ool_out.hdr.version = 1;
+    ool_out.hdr_len = offsetof(struct sksool, data) -
+                      offsetof(struct sksool, hdr);
+
+    g_autofree uint8_t *sha256;
+    size_t sha256_len = 0;
     qcrypto_hash_bytes(QCRYPTO_HASH_ALG_SHA256,
                        (char *)&ool_out.hdr.version, ool_out_len -
                        offsetof(struct sksool, hdr.version),
-                       sha256, &sha256_len, NULL);
+                       &sha256, &sha256_len, NULL);
     memcpy(ool_out.hdr.sha256, sha256, sizeof(ool_out.hdr.sha256));
-    ool_out.hdr.version = 1;
-    ool_out.hdr_len = offsetof(struct sksool, data);
 
     cpu_physical_memory_write(out_addr, &ool_out, ool_out_len);
 
     printf("XXX %s:%d OOL out buffer: ", __func__, __LINE__);
     for (i = 0; i < ool_out_len; i++) {
-        printf("%02x", ((char*)&ool_out)[i]);
+        printf("%02x", ((uint8_t *)&ool_out)[i]);
     }
     printf("\n");
 
@@ -361,10 +452,8 @@ static void scrd_handle_msg(SEPState *s, struct sepbox *box)
     uint64_t base;
     uint64_t addr;
     char ool_in[256] = { };
-    char ool_out[256] = { };
     struct scrdmsg msg;
     uint32_t ool_in_len = scrd->len;
-    uint32_t ool_out_len = in->tag;
     int i;
     int tag = scrd->tag;
 
@@ -409,7 +498,7 @@ static const char *box2str(SEPState *s, struct sepbox *box)
     return "XXX";
 }
 
-static qemu_irq box2irq(SEPState *s, struct sepbox *box)
+__attribute__ ((unused)) static qemu_irq box2irq(SEPState *s, struct sepbox *box)
 {
     if (box == &s->asc) {
         return s->irq[0];
