@@ -78,6 +78,7 @@
 #define SKS_IPC_CLIENT_TERMINATE_V1 0x1b
 #define SKS_IPC_PERFORM_OPERATION   0x22
 #define SKS_IPC_SET_ENV             0x2a
+#define SKS_IPC_FV_UNWRAP_VEK       0x41
 #define SKS_IPC_FV_GET_SIZE         0x44
 #define SKS_IPC_GET_CAPABILITIES    0x4d
 
@@ -334,6 +335,7 @@ static int sks_reply(SEPState *s, struct sepbox *box,
         };
         *out_len += sizeof(struct sks_get_device_state);
         r = 0;
+        stop = false;
         break;
 
     default:
@@ -341,7 +343,7 @@ static int sks_reply(SEPState *s, struct sepbox *box,
         *out_len += sizeof(struct sks_set_env);
         printf("XXX %s:%d Unknown IPC call %02x\n", __func__, __LINE__, in->msgid);
         r = 0;
-        stop = true;
+        stop = false;
 
         break;
     }

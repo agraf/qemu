@@ -851,6 +851,20 @@ static void create_xnu_defaults(XnuMachineState *vms)
 
     qemu_fdt_add_subnode(fdt, node);
     qemu_fdt_setprop(fdt, node, "pmap-io-ranges", ranges, sizeof(ranges));
+    qemu_fdt_setprop(fdt, node, "no-effaceable-storage", NULL, 0);
+    qemu_fdt_setprop(fdt, node, "entangle-nonce", NULL, 0);
+    qemu_fdt_setprop_cell(fdt, node, "kern.io_throttle_period_tier3", 0x14);
+    qemu_fdt_setprop_cell(fdt, node, "panic-reset-type", 0x2);
+    qemu_fdt_setprop_cell(fdt, node, "aes-service-publish-timeout", 0x3c);
+    qemu_fdt_setprop_cell(fdt, node, "kern.io_throttle_window_tier3", 0x64);
+    qemu_fdt_setprop(fdt, node, "ean-storage-present", NULL, 0);
+    qemu_fdt_setprop(fdt, node, "data-journaling", NULL, 0);
+    qemu_fdt_setprop(fdt, node, "content-protect", NULL, 0);
+//    qemu_fdt_setprop_cell(fdt, node, "pmap-max-asids", 0x0);
+    qemu_fdt_setprop_cell(fdt, node, "l2-ecc-correctable-panic", 0x1);
+    qemu_fdt_setprop_cell(fdt, node, "dual-spi-nand", 0x1);
+    qemu_fdt_setprop_cell(fdt, node, "kern.thread_group_extra_bytes", 0x22c);
+    qemu_fdt_setprop_cell(fdt, node, "cpx-encryption-mode", 0x2);
 }
 
 static void create_xnu_product(XnuMachineState *vms)
