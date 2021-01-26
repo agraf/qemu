@@ -79,6 +79,7 @@
 #include "hw/char/pl011.h"
 #include "qemu/guest-random.h"
 #include "hw/char/serial.h"
+#include "hw/ssi/ssi.h"
 
 #include "m1.trustcache.inc"
 
@@ -123,6 +124,7 @@ enum {
     VIRT_SEP_2,
     VIRT_SEP_3,
     VIRT_SEP_4,
+    VIRT_SPI,
     VIRT_PCIE,
     VIRT_PCIE_1,
     VIRT_PCIE_2,
@@ -322,6 +324,7 @@ static const MemMapEntry base_memmap[] = {
     [VIRT_RTC] =                { 0x09010000, 0x00001000 },
     [VIRT_FW_CFG] =             { 0x09020000, 0x00000018 },
     [VIRT_DART] =               { 0x09030000, 0x00004000 },
+    [VIRT_SPI] =                { 0x09040000, 0x00004000 },
     [VIRT_PCIE] =               { 0x09100000, 0x00400000 },
     [VIRT_PCIE_ECAM] =          { 0x0a000000, 0x01000000 },
     [VIRT_PCIE_MMIO] =          { 0x10000000, 0x10000000 },
@@ -343,6 +346,7 @@ static const int a15irqmap[] = {
     [VIRT_SEP_2]  = 0x08,
     [VIRT_SEP_3]  = 0x09,
     [VIRT_SEP_4]  = 0x0a,
+    [VIRT_SPI]    = 0x0b,
 };
 
 static const char *valid_cpus[] = {
@@ -1154,6 +1158,66 @@ static void create_sep(XnuMachineState *vms)
     qemu_fdt_setprop_u64(vms->fdt, nodename, "outbox-ctrl-offset", 0x8114);
 }
 
+static void create_spi(XnuMachineState *vms)
+{
+    const char *nodename = "/arm-io/spi";
+    hwaddr arm_io = vms->memmap[VIRT_ARM_IO].base;
+    hwaddr base = vms->memmap[VIRT_SPI].base;
+    DeviceState *dev;
+
+    dev = sysbus_create_simple("apple-spi", base,
+        qdev_get_gpio_in(vms->aic, vms->irqmap[VIRT_SPI]));
+
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "spi-1,spimc");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "spi");
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, base - arm_io, 2, 0x4000),
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupt-parent", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupts",
+                          0x10 + vms->irqmap[VIRT_SPI]);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "spi-version", 1);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 1);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 7);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "clock-gates", 0x32);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "clock-ids", 0x179);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "function-spi_cs0", PHANDLE_AIC, 0, 0, 0);
+
+    nodename = "/arm-io/spi/spinor";
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "nor-flash,spi");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "spinor");
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, 0x1900000000, 2, 0x8010000, 2, 0x14, 2, 0);
+    qemu_fdt_setprop_cells(vms->fdt, nodename, "ranges", 0, 0, 0x00100000);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#address-cells", 1);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "#size-cells", 1);
+
+    nodename = "/arm-io/spi/spinor/anvram";
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "nvram,chrp");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "anvram");
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, 0x1000000000000,
+                                 2, 0x1000000010000);
+
+
+    SSIBus *spi = (SSIBus *)qdev_get_child_bus(dev, "spi");
+    DriveInfo *dinfo = drive_get_next(IF_MTD);
+    qemu_irq cs_line;
+
+    DeviceState *flash = qdev_new("m25pe80");
+    if (dinfo) {
+        qdev_prop_set_drive_err(flash, "drive",
+                                blk_by_legacy_dinfo(dinfo),
+                                &error_fatal);
+    }
+    qdev_realize_and_unref(flash, BUS(spi), &error_fatal);
+
+    cs_line = qdev_get_gpio_in_named(flash, SSI_GPIO_CS, 0);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 1, cs_line);
+}
+
 static void create_arm_io(const XnuMachineState *vms)
 {
     char *nodename;
@@ -1630,7 +1694,7 @@ void xnu_machine_done(Notifier *notifier, void *data)
     }
     qemu_register_reset(apcie_enumerate, vms);
 
-printf("Writing %d bytes of TrustCache\n", sizeof(m1_trustcache_bin));
+printf("Writing %ld bytes of TrustCache\n", sizeof(m1_trustcache_bin));
     cpu_physical_memory_write(vms->memmap[VIRT_MEM].base + 0x6080000, m1_trustcache_bin, sizeof(m1_trustcache_bin));
 }
 
@@ -1791,6 +1855,7 @@ static void machvirt_init(MachineState *machine)
 
     create_fb(vms);
     create_sep(vms);
+    create_spi(vms);
 
     vms->fw_cfg = create_fw_cfg(vms, &address_space_memory);
     rom_set_fw(vms->fw_cfg);
@@ -1810,7 +1875,7 @@ static void machvirt_init(MachineState *machine)
     ARM_CPU(first_cpu)->env.boot_info = &vms->bootinfo;
 
     /* Load -kernel argument to 16MB */
-printf("Loading '%s' to %lx\n", vms->parent.kernel_filename, vms->memmap[VIRT_MEM].base + (16 * MiB));
+printf("Loading '%s' to %llx\n", vms->parent.kernel_filename, vms->memmap[VIRT_MEM].base + (16 * MiB));
     assert(load_image_targphys(vms->parent.kernel_filename, vms->memmap[VIRT_MEM].base + (16 * MiB), 128 * MiB) > 0);
 
     vms->machine_done.notify = xnu_machine_done;
