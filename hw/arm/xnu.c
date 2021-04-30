@@ -125,6 +125,7 @@ enum {
     VIRT_SEP_3,
     VIRT_SEP_4,
     VIRT_SPI,
+    VIRT_AES,
     VIRT_PCIE,
     VIRT_PCIE_1,
     VIRT_PCIE_2,
@@ -325,6 +326,7 @@ static const MemMapEntry base_memmap[] = {
     [VIRT_FW_CFG] =             { 0x09020000, 0x00000018 },
     [VIRT_DART] =               { 0x09030000, 0x00004000 },
     [VIRT_SPI] =                { 0x09040000, 0x00004000 },
+    [VIRT_AES] =                { 0x09050000, 0x00008000 },
     [VIRT_PCIE] =               { 0x09100000, 0x00400000 },
     [VIRT_PCIE_ECAM] =          { 0x0a000000, 0x01000000 },
     [VIRT_PCIE_MMIO] =          { 0x10000000, 0x10000000 },
@@ -347,6 +349,7 @@ static const int a15irqmap[] = {
     [VIRT_SEP_3]  = 0x09,
     [VIRT_SEP_4]  = 0x0a,
     [VIRT_SPI]    = 0x0b,
+    [VIRT_AES]    = 0x0c,
 };
 
 static const char *valid_cpus[] = {
@@ -1218,6 +1221,28 @@ static void create_spi(XnuMachineState *vms)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 1, cs_line);
 }
 
+static void create_aes(XnuMachineState *vms)
+{
+    const char *nodename = "/arm-io/aes";
+    hwaddr arm_io = vms->memmap[VIRT_ARM_IO].base;
+    hwaddr base = vms->memmap[VIRT_AES].base;
+    DeviceState *dev;
+
+    dev = sysbus_create_simple("apple-aes", base,
+        qdev_get_gpio_in(vms->aic, vms->irqmap[VIRT_AES]));
+
+    qemu_fdt_add_subnode(vms->fdt, nodename);
+    qemu_fdt_setprop_string(vms->fdt, nodename, "compatible", "aes,s8000");
+    qemu_fdt_setprop_string(vms->fdt, nodename, "device_type", "aes");
+    qemu_fdt_setprop_sized_cells(vms->fdt, nodename, "reg",
+                                 2, base - arm_io, 2, 0x1000,
+                                 2, base - arm_io + 0x4000, 2, 0x4000),
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupt-parent", PHANDLE_AIC);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "interrupts",
+                          0x10 + vms->irqmap[VIRT_AES]);
+    qemu_fdt_setprop_cell(vms->fdt, nodename, "aes-version", 3);
+}
+
 static void create_arm_io(const XnuMachineState *vms)
 {
     char *nodename;
@@ -1856,6 +1881,7 @@ static void machvirt_init(MachineState *machine)
     create_fb(vms);
     create_sep(vms);
     create_spi(vms);
+    create_aes(vms);
 
     vms->fw_cfg = create_fw_cfg(vms, &address_space_memory);
     rom_set_fw(vms->fw_cfg);
